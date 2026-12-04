@@ -1,22 +1,14 @@
 from math import ceil, sqrt
 from timeit import repeat
 
-import cv2
 import numpy as np
 import pytest
+from conftest import FRAME, frame
 
 from mathtrace.config import EVAL, LANG, TRACE
 from mathtrace.image import Outlines, stencil, tokens
 from mathtrace.lang import TONE, Canvas, Poly, Program
 from mathtrace.reward import mean_iou
-
-FRAME = (1280, 692)  # a 1.85:1 film frame, about 5x the canvas
-
-
-def frame(tones: np.ndarray) -> np.ndarray:
-    """A soft-edged BGR frame of a tone raster, as a film would show it."""
-    big = cv2.resize(tones * np.uint8(255), FRAME, interpolation=cv2.INTER_NEAREST)
-    return cv2.cvtColor(cv2.GaussianBlur(big, (9, 9), 0), cv2.COLOR_GRAY2BGR)
 
 
 def redraw(outlines: Outlines) -> np.ndarray:

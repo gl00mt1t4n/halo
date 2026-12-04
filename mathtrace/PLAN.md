@@ -106,7 +106,7 @@ Reward-hacking watch every round: render the 10 best outputs per k and look; cou
 | demo | Desmos export disagrees with the raster at probe points | |
 | image | the prompt exceeds `Trace.input_tokens`; re-rendered outlines score < 0.97 against the stencil; the stencil is not deterministic | ≤ 20 ms per frame |
 | data | a frame appears in two splits (dHash); a license is outside `LICENSES`; an SFT row exceeds `max_length` | |
-| search | output exceeds k; a seeded run does not reproduce; it loses to tracer top-k at k ≥ 16 | k=128 ≤ 60 s per image |
+| search | output exceeds k; a seeded run does not reproduce; it loses to tracer top-k at k ≥ 32 (the tracer wins at k ≤ 16 on 2 of 6 seeds: it copies the largest regions outright) | k=128 ≤ 60 s per image |
 | evaluate | a core import needs `cv2`; AUC differs from a hand-computed toy set | judged command ≤ 20 min per model on one H100 |
 
 ## 8. Data, licensing, compute
