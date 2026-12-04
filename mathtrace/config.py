@@ -16,12 +16,10 @@ class Lang:
     """Output language: one filled shape per line, painted in order over the prompt's background tone."""
 
     tones: tuple[str, ...] = ("black", "white")  # v2 appends "gray"
-    shapes: tuple[str, ...] = ("poly", "ellipse", "super")  # "super" is on probation (Gates.super_*)
     canvas_long: int = 256  # the longer side spans 0..256 in unit pixels; y up, origin bottom-left
     poly_corners: tuple[int, int] = (3, 8)  # the corner cap is what keeps k honest
     angle_step_deg: int = 7  # the angle field is a step number
     angle_steps: int = 26
-    super_n: tuple[float, ...] = (0.5, 1.0, 1.5, 3.0, 4.0, 8.0)  # the n field indexes this; n=2 is `ellipse`
     k_max: int = 128
 
     @property
@@ -60,7 +58,7 @@ class Synth:
     train_rows: int = 20_000
     val_rows: int = 512
     llm_share: float = 0.3  # scenes written by an open model on Nebius Token Factory; the rest are random
-    shape_mix: tuple[float, ...] = (0.4, 0.4, 0.2)  # random scenes, aligned with Lang.shapes
+    shape_mix: tuple[float, ...] = (0.5, 0.5)  # random scenes, aligned with lang.KINDS
     half_extent: tuple[int, int] = (2, 96)  # log-uniform shape size, drawn largest first
     min_visible_px: int = 8  # shapes that later ones fully cover are pruned from the answer
 
@@ -223,9 +221,6 @@ class Eval:
 class Gates:
     """Pre-registered decision thresholds; PLAN.md section 5 says when each is read."""
 
-    super_auc_gain: float = 0.01
-    super_min_usage: float = 0.03
-    super_max_invalid_ratio: float = 2.0
     sft_valid_rate: float = 0.95
     sft_live_groups: float = 0.8  # share of sampled groups whose rewards differ: GRPO learns nothing otherwise
     round_min_gain: float = 0.005

@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from mathtrace.config import LANG
-from mathtrace.lang import Canvas, Program, Shape, sample_shape
+from mathtrace.lang import KINDS, Canvas, Program, Shape, sample_shape
 
 CANVAS = Canvas(256, 138, 0)
 FRAME = (1280, 692)  # a 1.85:1 film frame, about 5x the canvas
@@ -18,7 +18,7 @@ def frame(tones: np.ndarray) -> np.ndarray:
 
 
 def random_shape(rng: np.random.Generator, canvas: Canvas) -> Shape:
-    kind = LANG.shapes[rng.integers(len(LANG.shapes))]
+    kind = tuple(KINDS)[rng.integers(len(KINDS))]
     x, y = int(rng.integers(canvas.width + 1)), int(rng.integers(canvas.height + 1))
     return sample_shape(rng, canvas, kind, x, y, int(rng.integers(len(LANG.tones))))
 

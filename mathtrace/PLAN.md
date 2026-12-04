@@ -32,12 +32,11 @@ flowchart LR
 | Module | Holds | Imports | Runs in |
 |---|---|---|---|
 | `config.py` | knob dataclasses | stdlib | everywhere |
-| `lang.py` | `Canvas`; `Poly`, `Ellipse`, `Super` (frozen, slots; `build`, `text`, `paint`); `Program.parse`, `.text`, `.render`; Desmos export lands with the demo | numpy | Halo image |
+| `lang.py` | `Canvas`; `Poly`, `Ellipse` (frozen, slots; `build`, `text`, `paint`); `Program.parse`, `.text`, `.render`; `sample_shape`; Desmos export lands with the demo | numpy | Halo image |
 | `reward.py` | `mean_iou(pred, target)`; `reward(text, target, canvas, k, finished=)` | numpy | Halo image |
 | `image.py` | `stencil(bgr) -> tones`; `Outlines.of(tones)` with `.prompt(k)` and `.topk(k) -> Program` (tracer baseline); `tokens(text)` | opencv | data build |
 | `data.py` | film download, interval frames with bar crop, dHash dedup across splits (`python -m mathtrace.data`); `stencils(split)`; later `SceneSampler`, Nebius scenes, HF push | opencv | local, Modal CPU |
-| `search.py` | `greedy(target, canvas, k, kinds, seed) -> Program`; every prefix is the answer at that budget | numpy | local, Modal CPU fan-out |
-| `gates.py` | gate runners (`python -m mathtrace.gates`): G0 now | opencv via `data` | local |
+| `search.py` | `greedy(target, canvas, k, seed) -> Program`; every prefix is the answer at that budget | numpy | local, Modal CPU fan-out |
 | `evaluate.py` | greedy generation (transformers) → reward over the k grid → AUC with bootstrap CI; `python -m mathtrace.evaluate` is the judged `eval_command` | numpy, transformers, peft | Halo image |
 | `rounds.py` | one GRPO round: sample (vLLM) → reward → `round.jsonl` → offline GRPO → merge | | Modal |
 | `modal_app.py` | images from `config.TRAIN_IMAGE` / `SAMPLE_IMAGE`, volume, GPU functions | modal | Modal |
@@ -67,13 +66,12 @@ Program grammar, prompt and metric live in the docstrings of `lang.py`, `reward.
 
 | Gate | When | Measure | Decision |
 |---|---|---|---|
-| G0 superellipse | D2, before training | GreedySearch AUC on val_real, with and without `super` | keep if the gain ≥ `super_auc_gain` |
+| G0 superellipse (done Dec 4) | D2, before training | GreedySearch AUC on 64 val_real frames, with and without `super` | gain −0.0046, 95% CI [−0.0071, −0.0022], negative at every k: `super` dropped. Rerun: `git show bf0e1d2a:mathtrace/gates.py`. Caveat: at fixed compute `super` took a third of the candidates |
 | G1 SFT ready | after SFT | valid-output rate; share of 8-sample groups whose rewards differ | GRPO only if ≥ `sft_valid_rate` and ≥ `sft_live_groups`; else more SFT data or steps |
 | G2 round | after each GRPO round | val_real AUC | continue while the gain ≥ `round_min_gain`; stop after `round_patience` misses; ship the best round |
 | G3 v2 | Dec 7 12:00 UTC | rounds done; AUC against SFT | three tones only with ≥ 2 rounds and a gain ≥ `v2_min_gain` |
 | G4 thumbnail | each round | share of val outputs below tracer top-1 at the same k | ≥ `thumbnail_trigger`: add a ~64-wide text thumbnail to the prompt |
 | G5 boundary | each round | recall of small target regions (< 1% area) at k=64 while mIoU ≥ 0.9 | < `small_region_recall`: add a boundary term to the reward |
-| G6 super usage | after SFT, each round | share of `super` lines; their invalid rate against other shapes | drop if usage < `super_min_usage` or the ratio > `super_max_invalid_ratio` |
 
 Reward-hacking watch every round: render the 10 best outputs per k and look; count lines that leave no visible pixel.
 
@@ -93,12 +91,12 @@ Reward-hacking watch every round: render the 10 best outputs per k and look; cou
 
 | Module | Must fail when | Perf budget |
 |---|---|---|
-| lang | text round trip breaks; malformed lines pass or go uncounted; a later shape is not on top; y is not up; rotation is clockwise; ellipse or super area is off the analytic area by > 1%; a full-canvas polygon misses a pixel | inside the reward budget |
+| lang | text round trip breaks; malformed lines pass or go uncounted; a later shape is not on top; y is not up; rotation is clockwise; ellipse area is off the analytic area by > 1%; a full-canvas polygon misses a pixel | inside the reward budget |
 | reward | the exact program does not score 1; cut-off or over-budget output scores above 0; empty or full-canvas output scores above 0.5; a tone absent from both rasters counts | 4096 rewards of 128 shapes ≤ 30 s on one core |
 | demo | Desmos export disagrees with the raster at probe points | |
 | image | the prompt exceeds `Trace.input_tokens`; re-rendered outlines score < 0.97 against the stencil; the stencil is not deterministic. On 64 real val frames: 91% ≥ 0.97, min 0.89, largest body 2996 tokens, so the token budget binds on complex frames | ≤ 20 ms per frame |
 | data | a frame appears in two splits (dHash); a license is outside `LICENSES`; an SFT row exceeds `max_length` | |
-| search | output exceeds k; a seeded run does not reproduce; it loses to tracer top-k at k ≥ 32 (the tracer wins at k ≤ 16 on 2 of 6 seeds: it copies the largest regions outright) | k=128 ≤ 60 s per image |
+| search | output exceeds k; a seeded run does not reproduce; it loses to tracer top-k at k ≥ 32 (measured +0.046 to +0.301 over 6 seeds; at k = 16 the tracer, which copies the largest regions outright, ties on one) | k=128 ≤ 60 s per image |
 | evaluate | a core import needs `cv2`; AUC differs from a hand-computed toy set | judged command ≤ 20 min per model on one H100 |
 
 ## 8. Data, licensing, compute

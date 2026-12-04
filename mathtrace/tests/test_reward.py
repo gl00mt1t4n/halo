@@ -6,7 +6,7 @@ from conftest import CANVAS
 from mathtrace.lang import Canvas, Program
 from mathtrace.reward import mean_iou, reward
 
-SCENE = "ellipse 100 60 50 30 0 white\nsuper 180 70 30 30 2 4 white"
+SCENE = "ellipse 100 60 50 30 0 white\npoly 150 40 210 40 210 100 150 100 white"
 
 
 def target() -> np.ndarray:

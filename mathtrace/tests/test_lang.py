@@ -1,4 +1,4 @@
-from math import cos, gamma, pi, radians, sin
+from math import cos, pi, radians, sin
 
 import pytest
 from conftest import CANVAS
@@ -38,7 +38,6 @@ def test_text_round_trips(random_program):
         "ellipse 10 10 5 5 white",  # missing field
         "ellipse 10 10 5 5 0 0 white",  # extra field
         "ellipse 10 10 5 5 0 gray",  # tone not in the language
-        "super 10 10 5 5 0 6 white",  # exponent index past the list
         "poly 1 1 2 2 white",  # two corners
         "poly 1 1 2 2 3 3 4 4 5 5 6 6 7 7 8 8 9 9 white",  # nine corners
         "poly 1 1 2 2 3 white",  # odd coordinate count
@@ -85,12 +84,9 @@ def test_degenerate_polygon_draws_nothing():
 
 
 @pytest.mark.parametrize("angle", [0, 3])
-def test_conic_areas_match_the_math(angle):
+def test_ellipse_area_matches_the_math(angle):
     rx, ry = 60, 40
     assert render(f"ellipse 128 69 {rx} {ry} {angle} white").sum() == pytest.approx(pi * rx * ry, rel=0.01)
-    for i, n in enumerate(LANG.super_n):
-        area = 4 * rx * ry * gamma(1 + 1 / n) ** 2 / gamma(1 + 2 / n)
-        assert render(f"super 128 69 {rx} {ry} {angle} {i} white").sum() == pytest.approx(area, rel=0.01)
 
 
 def test_shapes_clip_at_the_canvas_edge():

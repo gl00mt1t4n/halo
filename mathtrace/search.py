@@ -1,9 +1,9 @@
-"""Greedy primitive fitting: the search baseline and the instrument for gate G0."""
+"""Greedy primitive fitting: the search baseline the model has to beat at every budget."""
 
 import numpy as np
 
 from mathtrace.config import SEARCH
-from mathtrace.lang import Canvas, Program, Shape, parse_line, sample_shape
+from mathtrace.lang import KINDS, Canvas, Program, Shape, parse_line, sample_shape
 from mathtrace.reward import mean_iou
 
 
@@ -22,12 +22,13 @@ def _mutate(rng: np.random.Generator, shape: Shape, canvas: Canvas) -> Shape | N
     return parse_line(" ".join(tokens), canvas)
 
 
-def greedy(target: np.ndarray, canvas: Canvas, k: int, kinds: tuple[str, ...], seed: int) -> Program:
+def greedy(target: np.ndarray, canvas: Canvas, k: int, seed: int) -> Program:
     """Add up to k shapes, each the best of random candidates on the error, then hill-climbed.
 
     Every shape raises the score, so each prefix shapes[:j] is the greedy answer at budget j.
     """
     rng = np.random.default_rng(seed)
+    kinds = tuple(KINDS)
     raster = canvas.blank()
     score = mean_iou(raster, target)
     shapes: list[Shape] = []

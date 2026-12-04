@@ -4,7 +4,6 @@ A program is one shape per line, painted in order over the canvas background:
 
     poly X Y X Y X Y ... TONE      3 to 8 corners, even-odd fill
     ellipse X Y RX RY A TONE
-    super X Y RX RY A N TONE       |u/RX|^n + |v/RY|^n <= 1 with n = LANG.super_n[N]
 
 Integers only. The canvas is the rectangle [0, W] x [0, H] with y up; pixel (i, j) is the unit square
 [i, i+1] x [j, j+1] and is painted when its centre lies inside the shape, the rule Desmos draws by.
@@ -47,44 +46,6 @@ def _paint(raster: np.ndarray, col: int, row: int, mask: np.ndarray, tone: int) 
     """Paint a bottom-up mask whose corner pixel is (col, row) onto the top-down raster."""
     top = raster.shape[0] - row
     np.copyto(raster[top - mask.shape[0] : top, col : col + mask.shape[1]], tone, where=mask[::-1])
-
-
-def _power(a: np.ndarray, n: float) -> np.ndarray:
-    """|a| ** n for half-integer n, reusing a: squarings and one square root beat np.power several times over."""
-    whole = int(n)
-    if whole % 2 or whole != n:
-        np.abs(a, out=a)  # even integer powers do not need it
-    out = np.sqrt(a) if whole != n else None
-    while whole:
-        if whole & 1:
-            if out is None:
-                out = a if whole == 1 else a.copy()  # the last factor can be a itself
-            else:
-                out *= a
-        whole >>= 1
-        if whole:
-            a *= a
-    return out
-
-
-def _paint_conic(raster: np.ndarray, shape: "Ellipse | Super", exponent: float) -> None:
-    t = radians(shape.angle * LANG.angle_step_deg)
-    c, s = cos(t), sin(t)
-    if exponent <= 2:  # inside the ellipse with the same radii
-        ex, ey = hypot(shape.rx * c, shape.ry * s), hypot(shape.rx * s, shape.ry * c)
-    else:  # inside its rotated bounding rectangle
-        ex, ey = abs(shape.rx * c) + abs(shape.ry * s), abs(shape.rx * s) + abs(shape.ry * c)
-    h, w = raster.shape
-    c0, c1 = _span(shape.x - ex, shape.x + ex, w)
-    r0, r1 = _span(shape.y - ey, shape.y + ey, h)
-    if c0 > c1 or r0 > r1:
-        return
-    dx = np.arange(c0, c1 + 1, dtype=np.float32) + (0.5 - shape.x)
-    dy = np.arange(r0, r1 + 1, dtype=np.float32) + (0.5 - shape.y)
-    # Coordinates along the shape's own axes, already divided by its radii.
-    u = _power(np.add.outer(dy * (s / shape.rx), dx * (c / shape.rx)), exponent)
-    u += _power(np.subtract.outer(dy * (c / shape.ry), dx * (s / shape.ry)), exponent)
-    _paint(raster, c0, r0, u <= 1 + 1e-6, shape.tone)
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,42 +109,28 @@ class Ellipse:
         return f"ellipse {self.x} {self.y} {self.rx} {self.ry} {self.angle} {LANG.tones[self.tone]}"
 
     def paint(self, raster: np.ndarray) -> None:
-        _paint_conic(raster, self, 2)
+        t = radians(self.angle * LANG.angle_step_deg)
+        c, s = cos(t), sin(t)
+        ex, ey = hypot(self.rx * c, self.ry * s), hypot(self.rx * s, self.ry * c)
+        h, w = raster.shape
+        c0, c1 = _span(self.x - ex, self.x + ex, w)
+        r0, r1 = _span(self.y - ey, self.y + ey, h)
+        if c0 > c1 or r0 > r1:
+            return
+        dx = np.arange(c0, c1 + 1, dtype=np.float32) + (0.5 - self.x)
+        dy = np.arange(r0, r1 + 1, dtype=np.float32) + (0.5 - self.y)
+        # Coordinates along the ellipse's own axes, already divided by its radii.
+        u = np.square(np.add.outer(dy * (s / self.rx), dx * (c / self.rx)))
+        u += np.square(np.subtract.outer(dy * (c / self.ry), dx * (s / self.ry)))
+        _paint(raster, c0, r0, u <= 1 + 1e-6, self.tone)
 
 
-@dataclass(frozen=True, slots=True)
-class Super:
-    keyword: ClassVar[str] = "super"
-    x: int
-    y: int
-    rx: int
-    ry: int
-    angle: int
-    n: int  # index into LANG.super_n
-    tone: int
-
-    @classmethod
-    def build(cls, nums: list[int], tone: int, canvas: Canvas) -> Self | None:
-        if len(nums) != 6:
-            return None
-        x, y, rx, ry, angle, n = nums
-        ok = canvas.holds(x, y) and 0 < rx <= R_MAX and 0 < ry <= R_MAX
-        ok = ok and angle < LANG.angle_steps and n < len(LANG.super_n)
-        return cls(x, y, rx, ry, angle, n, tone) if ok else None
-
-    def text(self) -> str:
-        return f"super {self.x} {self.y} {self.rx} {self.ry} {self.angle} {self.n} {LANG.tones[self.tone]}"
-
-    def paint(self, raster: np.ndarray) -> None:
-        _paint_conic(raster, self, LANG.super_n[self.n])
-
-
-Shape = Poly | Ellipse | Super
-KINDS: dict[str, type[Shape]] = {k.keyword: k for k in (Poly, Ellipse, Super) if k.keyword in LANG.shapes}
+Shape = Poly | Ellipse
+KINDS: dict[str, type[Shape]] = {k.keyword: k for k in (Poly, Ellipse)}
 
 
 def sample_shape(rng: np.random.Generator, canvas: Canvas, kind: str, x: int, y: int, tone: int) -> Shape:
-    """A random shape of this kind around (x, y) on the canvas: log-uniform half extents, uniform corners, angle, n."""
+    """A random shape of this kind around (x, y) on the canvas: log-uniform half extents, uniform corners and angle."""
     rx, ry = np.exp(rng.uniform(*np.log(SYNTH.half_extent), 2)).astype(int).tolist()
     if kind == "poly":
         corners = rng.integers(LANG.poly_corners[0], LANG.poly_corners[1] + 1)
@@ -191,10 +138,7 @@ def sample_shape(rng: np.random.Generator, canvas: Canvas, kind: str, x: int, y:
         ys = np.clip(y + rng.integers(-ry, ry + 1, corners), 0, canvas.height)
         order = np.argsort(np.arctan2(ys - y, xs - x))  # corners sorted around (x, y): a simple, star-shaped outline
         return Poly(tuple(zip(xs[order].tolist(), ys[order].tolist(), strict=True)), tone)
-    angle = int(rng.integers(LANG.angle_steps))
-    if kind == "ellipse":
-        return Ellipse(x, y, rx, ry, angle, tone)
-    return Super(x, y, rx, ry, angle, int(rng.integers(len(LANG.super_n))), tone)
+    return Ellipse(x, y, rx, ry, int(rng.integers(LANG.angle_steps)), tone)
 
 
 def parse_line(line: str, canvas: Canvas) -> Shape | None:

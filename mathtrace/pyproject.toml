@@ -31,7 +31,6 @@ extend-select = ["ANN", "PERF"]
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["ANN"]
 "modal_app.py" = ["PLC0415"]  # container-only packages are imported inside Modal functions
-"gates.py" = ["T201"]  # a gate's printed measure and decision are its output
 
 [tool.ruff.lint.isort]
 known-first-party = ["mathtrace"]
