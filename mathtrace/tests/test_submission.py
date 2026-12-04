@@ -12,6 +12,7 @@ MANIFEST = yaml.safe_load((ROOT / "competition/submission.yaml").read_text())
 BASE = MANIFEST["base_commit"]
 SECRET = re.compile(
     r"hf_[A-Za-z0-9]{30,}|sk-or-v1-[0-9a-f]{64}|sk-(?:proj-)?[A-Za-z0-9_-]{32,}|\b(?:ak|as)-[A-Za-z0-9]{20,}"
+    r"|\bv1\.[A-Za-z0-9_-]{40,}\.[A-Za-z0-9_-]{40,}"  # Nebius Token Factory
 )
 TRACK = re.compile(r"(opt|ft)-(gpt-oss|gemma|mistral|inkling|nemotron|hf|meta)")
 FINAL_REQUIRED = (
