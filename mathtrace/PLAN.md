@@ -16,7 +16,7 @@ Check everything: `uv run --directory mathtrace pytest && uv run --directory mat
 | Agent trajectories, secrets scrubbed | HF `gl00mt1t4n/mathtrace-trajectories` |
 
 Track `ft-hf`. Partner tracks: `modal`, `openrouter`, `nebius` (+ `lovable` only if the demo moves there).
-v1 (user decision, Dec 4): curve-only line art at 384 wide; every line a Desmos equation (section 2). Later, only if time: face-landmark weighting of the detail score (section 5), three tones, colour, animation.
+v1 (user decision, Dec 4): curve-only line art at 384 wide; every line a Desmos equation (section 2). Budget: `Lang.k_max` = 128 by default, a knob not a cap; SFT rows are ~80% K=128 and ~20% K in {64, 192} so the model reads the budget from the prompt header and K can rise later with a data rebuild. Greyscale is hatching density (light: none, mid: sparse, dark: dense), choice pending the shading sheet (section 5, G3). Later, only if time: face-landmark weighting of the detail score (section 5), colour, animation.
 
 ## 2. Architecture
 
@@ -70,8 +70,9 @@ Program grammar and metric live in the docstrings of `lang.py`, `reward.score` a
 |---|---|---|---|
 | G0 superellipse (done Dec 4) | D2, before training | GreedySearch AUC on 64 val_real frames, with and without `super` | gain −0.0046, 95% CI [−0.0071, −0.0022], negative at every k: `super` dropped. Rerun: `git show bf0e1d2a:mathtrace/gates.py`. Caveat: at fixed compute `super` took a third of the candidates |
 | G1 SFT ready | after SFT | valid-output rate; share of 8-sample groups whose rewards differ | GRPO only if ≥ `sft_valid_rate` and ≥ `sft_live_groups`; else more SFT data or steps |
-| G2 round | after each GRPO round | val_real AUC | continue while the gain ≥ `round_min_gain`; stop after `round_patience` misses; ship the best round |
-| G4 prompt | before the SFT set | frontier score on exact traced lines vs a lossy grid prompt (≤ $2) | user picks the format the model reads |
+| G2 round | after each GRPO round | mean val_real score at K = 128 (scores of the first 16/32/64 lines reported beside it) | continue while the gain ≥ `round_min_gain`; stop after `round_patience` misses; ship the best round |
+| G3 greyscale | before the SFT set | shading sheet: Saitama + 3 val frames, one dark level vs 3 tones vs 3 tones with cross-hatched darks | user picks by eye |
+| G4 prompt (decided Dec 4) | before the SFT set | user chose exact traced lines (dark-area outlines and ink lines as point lists, simplified to fit) | input budget set from the measured prompt size on every val frame |
 | G5 feature weighting (later) | after G2, only if time | a misplaced eye or mouth costs < 0.01 today (calibration, Dec 4) | add face-landmark weighting to the detail score |
 
 Reward-hacking watch every round: render the 10 best outputs per k and look; count lines that leave no visible pixel.
@@ -82,8 +83,8 @@ Reward-hacking watch every round: render the 10 best outputs per k and look; cou
 |---|---|---|
 | D1 Dec 3–4 | env, knobs, checks, `lang` + `reward` with tests, `modal_app` reads config (done); smoke run (user) | tests green; perf budgets met; smoke SFT exits 0 |
 | D2 Dec 4 | `image`, `search`, `evaluate` core, films and splits (done) | G0 (done, section 5); agent-text ablation (section 9) |
-| D3 Dec 5 | v1 language, targets, score, search with tests (in progress); G4; prompt; eval targets | tests green; Saitama renders match the prototype |
-| D4 Dec 6 | SFT set from search drawings of train frames; SFT pilot → full SFT → merge | G1 |
+| D3 Dec 5 | v1 language, targets, score, search with tests (done); G3; K as a knob, G2 at K=128; prompt builder and system spec; build every SFT row and the val/test targets | tests green; every prompt fits the input budget; every row fits SFT `max_length` |
+| D4 Dec 6 | smoke run (user); SFT pilot (throughput decides how many rows train) → full SFT → merge | G1 |
 | D5–6 Dec 7–8 | GRPO rounds | G2 |
 | D7 Dec 9 | test-set eval with the judged command; demo Space; write-up; publish; trajectories | section 10 |
 | D8 Dec 10 | buffer; final push by 20:00 UTC | public fork equals private `work` |
@@ -101,8 +102,8 @@ Reward-hacking watch every round: render the 10 best outputs per k and look; cou
 
 ## 8. Data, licensing, compute
 
-- SFT: search drawings of train frames, each cut at a random k from the importance order; the synthetic-scene plan is dropped, so Nebius has no job unless a new one earns its place.
-- GRPO prompts: `Grpo.rounds × prompts_per_round` (frame, k) pairs from train films. Train holds 1529 frames after dedup and the near-blank filter, below 2048, so later rounds reuse frames at a fresh k. AI-generated stills are out: the OpenAI credits are Codex-only and cannot call the image API.
+- SFT: search drawings of every train frame (1529), each cut at its K from the importance order; built in full because building is free, then the SFT pilot's measured tokens/s decides how many rows train, with ~50 held out for validation loss. Mirrored frames double the rows if more are needed. The synthetic-scene plan is dropped, so Nebius has no job unless a new one earns its place.
+- GRPO prompts: `Grpo.rounds × prompts_per_round` train frames at K = 128; train holds 1529 frames, so later rounds reuse frames. AI-generated stills are out: the OpenAI credits are Codex-only and cannot call the image API.
 - Eval: val_real (val films, 454 frames) for gates; test_real (test films, 611 frames) for final numbers only. dHash dedup runs across every split; the closest cross-split pair is 7 bits apart.
 - Licenses: each `config.SOURCES` entry names the page its license was verified on (Wikimedia Commons) and a free download; credit them in the write-up. Agent 327 is CC-BY-ND and was replaced by Caminandes 3. Copyrighted stills such as Totoro appear only as credited showcase examples, never in datasets.
 - Desmos API key is in `.env`; it is public by design and ships in the demo page.
