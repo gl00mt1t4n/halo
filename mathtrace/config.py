@@ -15,7 +15,7 @@ class Lang:
 
     tones: tuple[str, ...] = ("black", "white")  # v2 appends "gray"
     shapes: tuple[str, ...] = ("poly", "ellipse", "super")  # "super" is on probation (Gates.super_*)
-    canvas_long: int = 256  # integer coordinates on the longer side; y up, origin bottom-left
+    canvas_long: int = 256  # the longer side spans 0..256 in unit pixels; y up, origin bottom-left
     poly_corners: tuple[int, int] = (3, 8)  # the corner cap is what keeps k honest
     angle_step_deg: int = 7  # the angle field is a step number
     angle_steps: int = 26
@@ -25,17 +25,12 @@ class Lang:
     @property
     def max_line_tokens(self) -> int:
         """Longest valid line: keyword, every corner coordinate with its space, tone, newline (a token per digit)."""
-        digits = len(str(self.canvas_long - 1))
+        digits = len(str(self.canvas_long))
         return 1 + 2 * self.poly_corners[1] * (digits + 1) + 2
 
     def max_new_tokens(self, k: int) -> int:
         """Generation cap for budget k: the longest valid program plus its stop token."""
         return k * self.max_line_tokens + 1
-
-
-@dataclass(frozen=True, slots=True)
-class Render:
-    curve_points: int = 64  # outline samples per (super)ellipse: under 0.2 px error at radius 128
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,7 +154,6 @@ class Gates:
 
 
 LANG = Lang()
-RENDER = Render()
 STENCIL = Stencil()
 TRACE = Trace()
 SYNTH = Synth()

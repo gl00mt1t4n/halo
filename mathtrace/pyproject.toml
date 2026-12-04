@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Redraw images as k filled math shapes; post-trained with Halo"
 requires-python = "==3.12.*"
 # Pinned to the Halo 1.3.0 image (its uv.lock): the judged eval runs there and installs nothing.
-dependencies = ["numpy==2.4.6", "pillow==13.0.0"]
+dependencies = ["numpy==2.4.6"]
 
 [dependency-groups]
 dev = ["pytest", "pyyaml", "ruff"]

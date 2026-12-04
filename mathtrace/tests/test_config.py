@@ -34,6 +34,12 @@ def test_superellipse_never_duplicates_ellipse():
     assert list(LANG.super_n) == sorted(set(LANG.super_n))
 
 
+def test_superellipse_exponents_are_half_integers():
+    # lang._power raises to these with squarings and one square root.
+    assert all(n > 0 and (2 * n).is_integer() for n in LANG.super_n)
+    assert list(LANG.super_n) == sorted(set(LANG.super_n))
+
+
 def test_k_grid_is_log_spaced_within_budget():
     assert len({b / a for a, b in pairwise(EVAL.k_grid)}) == 1
     assert set(EVAL.judged_k) <= set(EVAL.k_grid)
