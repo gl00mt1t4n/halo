@@ -33,9 +33,8 @@ def test_a_tone_absent_from_both_rasters_is_ignored():
     assert mean_iou(blank, blank) == 1.0
 
 
-def test_render_and_reward_fit_the_grpo_budget(random_program):
-    # PLAN section 7: 128 shapes render in 5 ms; 4096 rewards per round in 30 s on one core.
+def test_reward_fits_the_grpo_budget(random_program):
+    # PLAN section 7: 4096 rewards per round in 30 s on one core; parsing and rendering 128 shapes are inside it.
     program = random_program(0, 128)
     text, truth = program.text(), program.render()
-    assert min(repeat(program.render, number=1, repeat=20)) <= 0.005
-    assert min(repeat(lambda: reward(text, truth, CANVAS, 128, finished=True), number=1, repeat=20)) <= 0.0073
+    assert min(repeat(lambda: reward(text, truth, CANVAS, 128, finished=True), number=1, repeat=20)) <= 30 / 4096

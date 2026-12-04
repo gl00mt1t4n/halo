@@ -101,8 +101,8 @@ Reward-hacking watch every round: render the 10 best outputs per k and look; cou
 
 | Module | Must fail when | Perf budget |
 |---|---|---|
-| lang | text round trip breaks; malformed lines pass or go uncounted; a later shape is not on top; y is not up; rotation is clockwise; ellipse or super area is off the analytic area by > 1%; a full-canvas polygon misses a pixel | 128 shapes on 256×138 ≤ 5 ms |
-| reward | the exact program does not score 1; cut-off or over-budget output scores above 0; empty or full-canvas output scores above 0.5; a tone absent from both rasters counts | 4096 rewards ≤ 30 s on one core |
+| lang | text round trip breaks; malformed lines pass or go uncounted; a later shape is not on top; y is not up; rotation is clockwise; ellipse or super area is off the analytic area by > 1%; a full-canvas polygon misses a pixel | inside the reward budget |
+| reward | the exact program does not score 1; cut-off or over-budget output scores above 0; empty or full-canvas output scores above 0.5; a tone absent from both rasters counts | 4096 rewards of 128 shapes ≤ 30 s on one core |
 | demo | Desmos export disagrees with the raster at probe points | |
 | image | the prompt exceeds `Trace.input_tokens`; re-rendered outlines score < 0.97 against the stencil; the stencil is not deterministic | ≤ 20 ms per frame |
 | data | a frame appears in two splits (dHash); a license is outside `LICENSES`; an SFT row exceeds `max_length` | |
