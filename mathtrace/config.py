@@ -68,7 +68,7 @@ class Synth:
 @dataclass(frozen=True, slots=True)
 class Frames:
     every_s: float = 2.0  # sampling interval; the shortest val/test film (Wing It!, 238 s) still yields 119 frames
-    per_film: int = 384  # 8 train films cover the 2048 GRPO prompts after filtering and dedup
+    per_film: int = 384  # caps the long films (Gulliver) so one film cannot dominate a split
     min_minority: float = 0.05  # drop near-blank stencils
     dedup_bits: int = 6  # dHash distance treated as the same frame, checked across all splits
     long_side: int = 512  # ffmpeg downscale; 2x Lang.canvas_long leaves the stencil detail to blur away

@@ -34,9 +34,10 @@ flowchart LR
 | `config.py` | knob dataclasses | stdlib | everywhere |
 | `lang.py` | `Canvas`; `Poly`, `Ellipse`, `Super` (frozen, slots; `build`, `text`, `paint`); `Program.parse`, `.text`, `.render`; Desmos export lands with the demo | numpy | Halo image |
 | `reward.py` | `mean_iou(pred, target)`; `reward(text, target, canvas, k, finished=)` | numpy | Halo image |
-| `image.py` | `Stencil(path) -> tones`; `Tracer.prompt(tones, k)`; `Tracer.topk(tones, k) -> Program` | opencv | data build |
-| `data.py` | `SceneSampler`; frame extraction (ffmpeg); dHash dedup and splits; Nebius scenes; HF push | opencv, openai (client for Nebius), hf-hub | local, Modal CPU |
-| `search.py` | `GreedySearch(k, shapes) -> Program` with bounding-box-local confusion updates | numpy | Modal CPU fan-out |
+| `image.py` | `stencil(bgr) -> tones`; `Outlines.of(tones)` with `.prompt(k)` and `.topk(k) -> Program` (tracer baseline); `tokens(text)` | opencv | data build |
+| `data.py` | film download, interval frames with bar crop, dHash dedup across splits (`python -m mathtrace.data`); `stencils(split)`; later `SceneSampler`, Nebius scenes, HF push | opencv | local, Modal CPU |
+| `search.py` | `greedy(target, canvas, k, kinds, seed) -> Program`; every prefix is the answer at that budget | numpy | local, Modal CPU fan-out |
+| `gates.py` | gate runners (`python -m mathtrace.gates`): G0 now | opencv via `data` | local |
 | `evaluate.py` | greedy generation (transformers) → reward over the k grid → AUC with bootstrap CI; `python -m mathtrace.evaluate` is the judged `eval_command` | numpy, transformers, peft | Halo image |
 | `rounds.py` | one GRPO round: sample (vLLM) → reward → `round.jsonl` → offline GRPO → merge | | Modal |
 | `modal_app.py` | images from `config.TRAIN_IMAGE` / `SAMPLE_IMAGE`, volume, GPU functions | modal | Modal |
@@ -44,7 +45,7 @@ flowchart LR
 
 Design rules:
 
-- The judged eval reruns in the public Halo image with nothing installed: numpy 2.4.6, transformers, peft; no OpenCV, no vLLM. Core modules (`lang`, `reward`, `evaluate`) use only those; a test imports them with `cv2` blocked. Eval prompts and targets are precomputed and published.
+- The judged eval reruns in the public Halo image with nothing installed: numpy 2.4.6, transformers, peft; no OpenCV, no vLLM. Core modules (`lang`, `reward`, `evaluate`, `search`) use only those; a test imports them with `cv2` blocked. Eval prompts and targets are precomputed and published.
 - Exact rasterization in numpy: pixel (i, j) is the unit square [i, i+1]×[j, j+1] and is painted when its centre lies inside the shape, the rule Desmos draws by. Pillow's polygon fill was measured ~4% off on integer polygons and +14% on small circles, so it is not used.
 - `mean_iou` builds the confusion matrix with one `np.bincount` and averages IoU over tones present in either raster.
 - Sampling uses Halo's own vLLM image (`vllm-0.32.0-1.3.0`): about 5× faster than transformers for 4k-token outputs.
@@ -52,18 +53,9 @@ Design rules:
 - Our code has its own environment (`mathtrace/pyproject.toml`): Halo's does not build without `nvcc`.
 - Lint: Halo's ruff rules plus typed public functions (`ANN`) and performance checks (`PERF`).
 
-## 3. Contracts (*spec*)
+## 3. Contracts
 
-Program grammar and reward: the docstrings of `lang.py` and `reward.reward` (the code is the spec).
-
-Prompt: a fixed system spec (≤ `Trace.system_tokens`), then
-
-```
-canvas W H background TONE budget K
-TONE X Y X Y ...     one traced region per line, outer regions first
-```
-
-Metric: AUC = mean over `Eval.k_grid` (log-spaced) of the mean reward over images, with a 95% bootstrap CI over images. Also reported: valid-line rate, lines used / K, output tokens.
+Program grammar, prompt and metric live in the docstrings of `lang.py`, `reward.reward`, `image.Outlines.prompt` and `evaluate.auc`; the code is the spec. The system spec the model reads (≤ `Trace.system_tokens`) lands with the SFT set. Model evals also report valid-line rate, lines used / K and output tokens.
 
 ## 4. Knobs
 
@@ -89,8 +81,8 @@ Reward-hacking watch every round: render the 10 best outputs per k and look; cou
 
 | Day | Work | Exit check |
 |---|---|---|
-| D1 Dec 3–4 | env, knobs, checks, `lang` + `reward` with tests (done); `modal_app` reads images from config; smoke run | tests green; perf budgets met; smoke SFT exits 0 |
-| D2 Dec 4 | `Stencil`, `Tracer`, prompt; tracer top-k and GreedySearch; film download and splits | G0; agent-text ablation (section 9) |
+| D1 Dec 3–4 | env, knobs, checks, `lang` + `reward` with tests, `modal_app` reads config (done); smoke run (user) | tests green; perf budgets met; smoke SFT exits 0 |
+| D2 Dec 4 | `image`, `search`, `evaluate` core, films and splits (done) | G0 (done, section 5); agent-text ablation (section 9) |
 | D3 Dec 5 | SFT set (random + Nebius), film frames, eval sets; private HF push; base-model and frontier baselines | dedup across splits; licenses recorded |
 | D4 Dec 6 | SFT pilot (`--max_steps 50` on 2k rows: throughput, loss) → full SFT → merge | G1 |
 | D5–6 Dec 7–8 | GRPO rounds | G2; G3 on Dec 7 12:00 UTC |
@@ -104,7 +96,7 @@ Reward-hacking watch every round: render the 10 best outputs per k and look; cou
 | lang | text round trip breaks; malformed lines pass or go uncounted; a later shape is not on top; y is not up; rotation is clockwise; ellipse or super area is off the analytic area by > 1%; a full-canvas polygon misses a pixel | inside the reward budget |
 | reward | the exact program does not score 1; cut-off or over-budget output scores above 0; empty or full-canvas output scores above 0.5; a tone absent from both rasters counts | 4096 rewards of 128 shapes ≤ 30 s on one core |
 | demo | Desmos export disagrees with the raster at probe points | |
-| image | the prompt exceeds `Trace.input_tokens`; re-rendered outlines score < 0.97 against the stencil; the stencil is not deterministic | ≤ 20 ms per frame |
+| image | the prompt exceeds `Trace.input_tokens`; re-rendered outlines score < 0.97 against the stencil; the stencil is not deterministic. On 64 real val frames: 91% ≥ 0.97, min 0.89, largest body 2996 tokens, so the token budget binds on complex frames | ≤ 20 ms per frame |
 | data | a frame appears in two splits (dHash); a license is outside `LICENSES`; an SFT row exceeds `max_length` | |
 | search | output exceeds k; a seeded run does not reproduce; it loses to tracer top-k at k ≥ 32 (the tracer wins at k ≤ 16 on 2 of 6 seeds: it copies the largest regions outright) | k=128 ≤ 60 s per image |
 | evaluate | a core import needs `cv2`; AUC differs from a hand-computed toy set | judged command ≤ 20 min per model on one H100 |
@@ -112,9 +104,9 @@ Reward-hacking watch every round: render the 10 best outputs per k and look; cou
 ## 8. Data, licensing, compute
 
 - SFT: `Synth.train_rows` pairs. `Synth.llm_share` are scenes written by an open model on Nebius Token Factory (largest instruct model under $1/M output tokens; its id goes in `generated_with`); the rest come from `SceneSampler`. The answer keeps visible shapes only, and its budget is their count.
-- GRPO prompts: `Grpo.rounds × prompts_per_round` film frames from train films. AI-generated stills are out: the OpenAI credits are Codex-only and cannot call the image API.
-- Eval: val_real (val films) for gates; test_real (test films) for final numbers only. dHash dedup runs across every split.
-- Licenses: `config.SOURCES` lists CC-BY and US public-domain films; check each license on the film's source page before downloading and credit them in the write-up. Copyrighted stills such as Totoro appear only as credited showcase examples, never in datasets.
+- GRPO prompts: `Grpo.rounds × prompts_per_round` (frame, k) pairs from train films. Train holds 1529 frames after dedup and the near-blank filter, below 2048, so later rounds reuse frames at a fresh k. AI-generated stills are out: the OpenAI credits are Codex-only and cannot call the image API.
+- Eval: val_real (val films, 454 frames) for gates; test_real (test films, 611 frames) for final numbers only. dHash dedup runs across every split; the closest cross-split pair is 7 bits apart.
+- Licenses: each `config.SOURCES` entry names the page its license was verified on (Wikimedia Commons) and a free download; credit them in the write-up. Agent 327 is CC-BY-ND and was replaced by Caminandes 3. Copyrighted stills such as Totoro appear only as credited showcase examples, never in datasets.
 - Desmos API key is in `.env`; it is public by design and ships in the demo page.
 - Compute (H100 ≈ $3.95/h, cap `USD_CAP`): SFT pilot ~$2, SFT ~$10, GRPO ~$8 per round, evals ~$15, CPU baselines ~$5. Frontier baselines ≤ `Eval.frontier_usd_cap` on OpenRouter.
 
