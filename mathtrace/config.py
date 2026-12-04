@@ -189,6 +189,7 @@ SOURCES = (
 class Search:
     tols: tuple[float, ...] = (1.2, 3.0)  # max px a fitted curve may stray from its traced path: fine and coarse
     ellipse_min_px: int = 12  # traced paths this long also try an ellipse
+    ellipse_tilt_deg: float = 12  # the fitted ellipse must be this close to upright: the language has no rotation
     ellipse_fit_px: float = 1.5  # mean px the path may stray from that ellipse
     ellipse_on_lines: float = 0.7  # mean line credit the drawn ellipse must earn: most of it lies on target lines
 
