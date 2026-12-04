@@ -1,5 +1,7 @@
 """Halo on Modal: shared app, image and volume. Smoke test: modal run mathtrace/modal_app.py::smoke"""
 
+import os
+
 import modal
 
 app = modal.App("mathtrace")
@@ -20,9 +22,7 @@ gpu_fn = app.function(
 
 
 @gpu_fn
-def smoke():
-    import os
-
+def smoke() -> None:
     import whitehalo as wh
 
     os.chdir("/workspace")
