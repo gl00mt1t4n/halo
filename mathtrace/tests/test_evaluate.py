@@ -18,5 +18,5 @@ def test_identical_images_have_a_zero_width_ci():
 
 
 def test_core_modules_import_without_opencv():
-    code = "import sys; sys.modules['cv2'] = None; import mathtrace.lang, mathtrace.evaluate"
+    code = "import sys; sys.modules['cv2'] = None; import mathtrace.lang, mathtrace.reward, mathtrace.evaluate"
     subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).parents[2], check=True)
