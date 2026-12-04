@@ -116,6 +116,7 @@ class Grpo:
 @dataclass(frozen=True, slots=True)
 class Eval:
     k_grid: tuple[int, ...] = (4, 8, 16, 32, 64, 128)  # log-spaced, so its mean is the area under the curve
+    bootstrap: int = 10_000  # resamples over images for the 95% CI
     val_real: int = 64  # gating set, val films
     test_real: int = 128  # final numbers only, test films
     judged_images: int = 48  # the eval_command judges rerun three times per model
