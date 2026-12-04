@@ -13,20 +13,19 @@ DATA = Path(__file__).parents[1] / "data" / "mathtrace"  # gitignored
 
 @dataclass(frozen=True, slots=True)
 class Lang:
-    """Output language: one filled shape per line, painted in order over the prompt's background tone."""
+    """Output language: one Desmos curve per line, black ink on white paper."""
 
-    tones: tuple[str, ...] = ("black", "white")  # v2 appends "gray"
-    canvas_long: int = 256  # the longer side spans 0..256 in unit pixels; y up, origin bottom-left
-    poly_corners: tuple[int, int] = (3, 8)  # the corner cap is what keeps k honest
-    angle_step_deg: int = 7  # the angle field is a step number
-    angle_steps: int = 26
+    canvas_long: int = 384  # the longer side spans 0..384 in unit pixels; y up, origin bottom-left
+    curve_points: tuple[int, int] = (2, 4)  # a curve is the polynomial through these many points: up to a cubic
+    density: int = 2  # render samples per px of a curve's L1 length; about 1% of the pixels it grazes stay blank
+    probe: int = 64  # points of the coarse polyline that estimates a curve's length
     k_max: int = 128
 
     @property
     def max_line_tokens(self) -> int:
-        """Longest valid line: keyword, every corner coordinate with its space, tone, newline (a token per digit)."""
+        """Longest valid line, a 4-point curve: keyword, every coordinate with its space, newline (a token per digit)."""
         digits = len(str(self.canvas_long))
-        return 1 + 2 * self.poly_corners[1] * (digits + 1) + 2
+        return 1 + 2 * self.curve_points[1] * (digits + 1) + 1
 
     def max_new_tokens(self, k: int) -> int:
         """Generation cap for budget k: the longest valid program plus its stop token."""
@@ -35,17 +34,28 @@ class Lang:
 
 @dataclass(frozen=True, slots=True)
 class Stencil:
-    blur: int = 3  # Gaussian kernel, applied after resizing to Lang.canvas_long
-    clean: int = 3  # open+close kernel: drops 1-2 px specks and pinholes
+    blur: int = 3  # Gaussian kernel before the dark/light threshold, applied after resizing to Lang.canvas_long
+    clean: int = 3  # open+close kernel: drops 1-2 px specks and pinholes from the dark areas
+    ink_block: int = 9  # ink is a pixel darker than the mean of this window by ink_offset
+    ink_offset: int = 12
+    ink_open: int = 2  # open kernel: drops 1 px ink noise
+    min_detail_px: int = 3  # thinned ink lines shorter than this are noise
+
+
+@dataclass(frozen=True, slots=True)
+class Score:
+    spacing: int = 6  # hatch spacing: a line every `spacing` px reads as fully dark
+    near: float = 1.5  # a drawn line within `near` px of a target line gets full credit, beyond `far` none
+    far: float = 6.0
+    cell: int = 8  # tone is compared on cell x cell blocks
+    weights: tuple[float, float, float] = (0.3, 0.3, 0.4)  # tone, outline, detail
+    feature_px: int = 40  # a detail feature (connected ink line) counts with weight min(size, feature_px)
 
 
 @dataclass(frozen=True, slots=True)
 class Trace:
-    eps: float = 0.5  # outline simplification tolerance in px, raised until the prompt fits
-    eps_growth: float = 1.25
     input_tokens: int = 3000  # reading is far cheaper than writing, so detail goes here
     system_tokens: int = 512  # fixed language spec plus the header line
-    min_region_px: int = 4
 
     @property
     def prompt_tokens(self) -> int:
@@ -54,22 +64,12 @@ class Trace:
 
 
 @dataclass(frozen=True, slots=True)
-class Synth:
-    train_rows: int = 20_000
-    val_rows: int = 512
-    llm_share: float = 0.3  # scenes written by an open model on Nebius Token Factory; the rest are random
-    shape_mix: tuple[float, ...] = (0.5, 0.5)  # random scenes, aligned with lang.KINDS
-    half_extent: tuple[int, int] = (2, 96)  # log-uniform shape size, drawn largest first
-    min_visible_px: int = 8  # shapes that later ones fully cover are pruned from the answer
-
-
-@dataclass(frozen=True, slots=True)
 class Frames:
     every_s: float = 2.0  # sampling interval; the shortest val/test film (Wing It!, 238 s) still yields 119 frames
     per_film: int = 384  # caps the long films (Gulliver) so one film cannot dominate a split
-    min_minority: float = 0.05  # drop near-blank stencils
+    min_minority: float = 0.05  # drop near-blank targets: dark share below this or above 1 minus it
     dedup_bits: int = 6  # dHash distance treated as the same frame, checked across all splits
-    long_side: int = 512  # ffmpeg downscale; 2x Lang.canvas_long leaves the stencil detail to blur away
+    long_side: int = 512  # ffmpeg downscale, above Lang.canvas_long so the target resize still averages pixels
     bars: int = 24  # brightest value a letterbox bar shows in any frame of its film; codec noise stays below
 
 
@@ -187,9 +187,10 @@ SOURCES = (
 
 @dataclass(frozen=True, slots=True)
 class Search:
-    candidates: int = 64  # random shapes tried per added line, centred on a random mismatched pixel
-    refine: int = 512  # hill-climb mutations of the best candidate; 512 beats tracer top-k at k=32 (6/6 seeds)
-    step: int = 8  # a mutation moves one numeric field by at most this much
+    tols: tuple[float, ...] = (1.2, 3.0)  # max px a fitted curve may stray from its traced path: fine and coarse
+    ellipse_min_px: int = 12  # traced paths this long also try an ellipse
+    ellipse_fit_px: float = 1.5  # mean px the path may stray from that ellipse
+    ellipse_on_lines: float = 0.7  # mean line credit the drawn ellipse must earn: most of it lies on target lines
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,15 +226,12 @@ class Gates:
     sft_live_groups: float = 0.8  # share of sampled groups whose rewards differ: GRPO learns nothing otherwise
     round_min_gain: float = 0.005
     round_patience: int = 2
-    v2_min_gain: float = 0.02
-    thumbnail_trigger: float = 0.10
-    small_region_recall: float = 0.5
 
 
 LANG = Lang()
 STENCIL = Stencil()
+SCORE = Score()
 TRACE = Trace()
-SYNTH = Synth()
 FRAMES = Frames()
 SEARCH = Search()
 GRPO = Grpo()

@@ -1,188 +1,172 @@
-"""MathTrace shape language: parse, print and rasterize programs.
+"""MathTrace curve language: parse, print, rasterize and export programs.
 
-A program is one shape per line, painted in order over the canvas background:
+Black ink on white paper, one Desmos equation per line. The drawing is the union of its lines, so order is free:
 
-    poly X Y X Y X Y ... TONE      3 to 8 corners, even-odd fill
-    ellipse X Y RX RY A TONE
+    y X0 Y0 X1 Y1 [X2 Y2 [X3 Y3]]   y = the polynomial through the points (X strictly increasing), X0 <= x <= Xn
+    x X0 Y0 X1 Y1 [X2 Y2 [X3 Y3]]   x = the polynomial through the points (Y strictly increasing), Y0 <= y <= Yn
+    ellipse X Y RX RY               (x-X)^2/RX^2 + (y-Y)^2/RY^2 = 1, 1 <= RX, RY <= LANG.canvas_long
 
-Integers only. The canvas is the rectangle [0, W] x [0, H] with y up; pixel (i, j) is the unit square
-[i, i+1] x [j, j+1] and is painted when its centre lies inside the shape, the rule Desmos draws by.
-A turns the shape counterclockwise in LANG.angle_step_deg steps. Malformed lines draw nothing but still
-count toward the line budget.
+Integers only; every point and centre lies on the canvas [0, W] x [0, H], y up. Pixel (i, j) is the unit square
+[i, i+1] x [j, j+1] and is inked when a densely sampled point of a line falls in it. Malformed lines draw nothing
+but still count toward the line budget.
 """
 
+from collections.abc import Iterator
 from dataclasses import dataclass
-from math import ceil, cos, floor, hypot, radians, sin
-from typing import ClassVar, Self
+from itertools import pairwise
+from typing import Self
 
 import numpy as np
 
-from mathtrace.config import LANG, SYNTH
+from mathtrace.config import LANG
 
-TONE = {name: i for i, name in enumerate(LANG.tones)}
-R_MAX = LANG.canvas_long
+Curve = tuple[str, tuple[int, ...]]  # keyword and numbers of a valid line
+NODES = LANG.curve_points[1]
 
 
 @dataclass(frozen=True, slots=True)
 class Canvas:
     width: int
     height: int
-    background: int  # tone index
-
-    def blank(self) -> np.ndarray:
-        """Background raster, row 0 at the top."""
-        return np.full((self.height, self.width), self.background, np.uint8)
 
     def holds(self, x: int, y: int) -> bool:
         return x <= self.width and y <= self.height
 
 
-def _span(lo: float, hi: float, size: int) -> tuple[int, int]:
-    """First and last pixel whose centre can fall in [lo, hi], clipped to the raster."""
-    return max(ceil(lo - 0.5), 0), min(floor(hi - 0.5), size - 1)
-
-
-def _paint(raster: np.ndarray, col: int, row: int, mask: np.ndarray, tone: int) -> None:
-    """Paint a bottom-up mask whose corner pixel is (col, row) onto the top-down raster."""
-    top = raster.shape[0] - row
-    np.copyto(raster[top - mask.shape[0] : top, col : col + mask.shape[1]], tone, where=mask[::-1])
-
-
-@dataclass(frozen=True, slots=True)
-class Poly:
-    keyword: ClassVar[str] = "poly"
-    points: tuple[tuple[int, int], ...]
-    tone: int
-
-    @classmethod
-    def build(cls, nums: list[int], tone: int, canvas: Canvas) -> Self | None:
-        corners = len(nums) // 2
-        if len(nums) % 2 or not LANG.poly_corners[0] <= corners <= LANG.poly_corners[1]:
-            return None
-        points = tuple(zip(nums[0::2], nums[1::2], strict=True))
-        return cls(points, tone) if all(canvas.holds(x, y) for x, y in points) else None
-
-    def text(self) -> str:
-        return " ".join(["poly", *(f"{x} {y}" for x, y in self.points), LANG.tones[self.tone]])
-
-    def paint(self, raster: np.ndarray) -> None:
-        h, w = raster.shape
-        pts = self.points
-        c0, c1 = _span(min(x for x, _ in pts), max(x for x, _ in pts), w)
-        r0, r1 = _span(min(y for _, y in pts), max(y for _, y in pts), h)
-        if c0 > c1 or r0 > r1:
-            return
-        # Even-odd fill: each edge crossing a row centre flips every pixel centre to its right.
-        # Vertices are integers and centres half-integers, so no centre row ever passes through a vertex.
-        ring = np.array((*pts, pts[0]), float)
-        x1, y1, x2, y2 = ring[:-1, 0], ring[:-1, 1], ring[1:, 0], ring[1:, 1]
-        yc = np.arange(r0 + 0.5, r1 + 1)
-        row, edge = np.nonzero((y1 > yc[:, None]) != (y2 > yc[:, None]))
-        x_cross = x1[edge] + (yc[row] - y1[edge]) * (x2[edge] - x1[edge]) / (y2[edge] - y1[edge])
-        cols = c1 - c0 + 1
-        col = np.ceil(x_cross - (c0 + 0.5)).astype(np.intp)  # first centre right of it; in 0..cols on the canvas
-        flips = np.bincount(row * (cols + 1) + col, minlength=len(yc) * (cols + 1)).reshape(len(yc), cols + 1)
-        parity = np.cumsum(flips[:, :cols], axis=1, dtype=np.uint8)  # wraps at 256, parity survives
-        parity &= 1
-        _paint(raster, c0, r0, parity.view(bool), self.tone)
-
-
-@dataclass(frozen=True, slots=True)
-class Ellipse:
-    keyword: ClassVar[str] = "ellipse"
-    x: int
-    y: int
-    rx: int
-    ry: int
-    angle: int
-    tone: int
-
-    @classmethod
-    def build(cls, nums: list[int], tone: int, canvas: Canvas) -> Self | None:
-        if len(nums) != 5:
-            return None
-        x, y, rx, ry, angle = nums
-        ok = canvas.holds(x, y) and 0 < rx <= R_MAX and 0 < ry <= R_MAX and angle < LANG.angle_steps
-        return cls(x, y, rx, ry, angle, tone) if ok else None
-
-    def text(self) -> str:
-        return f"ellipse {self.x} {self.y} {self.rx} {self.ry} {self.angle} {LANG.tones[self.tone]}"
-
-    def paint(self, raster: np.ndarray) -> None:
-        t = radians(self.angle * LANG.angle_step_deg)
-        c, s = cos(t), sin(t)
-        ex, ey = hypot(self.rx * c, self.ry * s), hypot(self.rx * s, self.ry * c)
-        h, w = raster.shape
-        c0, c1 = _span(self.x - ex, self.x + ex, w)
-        r0, r1 = _span(self.y - ey, self.y + ey, h)
-        if c0 > c1 or r0 > r1:
-            return
-        dx = np.arange(c0, c1 + 1, dtype=np.float32) + (0.5 - self.x)
-        dy = np.arange(r0, r1 + 1, dtype=np.float32) + (0.5 - self.y)
-        # Coordinates along the ellipse's own axes, already divided by its radii.
-        u = np.square(np.add.outer(dy * (s / self.rx), dx * (c / self.rx)))
-        u += np.square(np.subtract.outer(dy * (c / self.ry), dx * (s / self.ry)))
-        _paint(raster, c0, r0, u <= 1 + 1e-6, self.tone)
-
-
-Shape = Poly | Ellipse
-KINDS: dict[str, type[Shape]] = {k.keyword: k for k in (Poly, Ellipse)}
-
-
-def sample_shape(rng: np.random.Generator, canvas: Canvas, kind: str, x: int, y: int, tone: int) -> Shape:
-    """A random shape of this kind around (x, y) on the canvas: log-uniform half extents, uniform corners and angle."""
-    rx, ry = np.exp(rng.uniform(*np.log(SYNTH.half_extent), 2)).astype(int).tolist()
-    if kind == "poly":
-        corners = rng.integers(LANG.poly_corners[0], LANG.poly_corners[1] + 1)
-        xs = np.clip(x + rng.integers(-rx, rx + 1, corners), 0, canvas.width)
-        ys = np.clip(y + rng.integers(-ry, ry + 1, corners), 0, canvas.height)
-        order = np.argsort(np.arctan2(ys - y, xs - x))  # corners sorted around (x, y): a simple, star-shaped outline
-        return Poly(tuple(zip(xs[order].tolist(), ys[order].tolist(), strict=True)), tone)
-    return Ellipse(x, y, rx, ry, int(rng.integers(LANG.angle_steps)), tone)
-
-
-def parse_line(line: str, canvas: Canvas) -> Shape | None:
-    """The shape a line describes, or None when it is malformed."""
-    tokens = line.split()
-    kind = KINDS.get(tokens[0]) if tokens else None
-    if kind is None or tokens[-1] not in TONE:
-        return None
-    fields = tokens[1:-1]
+def parse_line(line: str, canvas: Canvas) -> Curve | None:
+    """The curve a line describes, or None when it is malformed."""
+    kind, *fields = line.split() or [""]
     if not all(f.isascii() and f.isdigit() for f in fields):
         return None
-    return kind.build([int(f) for f in fields], TONE[tokens[-1]], canvas)
+    v = tuple(map(int, fields))
+    if kind == "ellipse":
+        ok = len(v) == 4 and canvas.holds(*v[:2]) and all(1 <= r <= LANG.canvas_long for r in v[2:])
+    else:
+        ok = (
+            kind in ("x", "y")
+            and len(v) % 2 == 0
+            and LANG.curve_points[0] <= len(v) // 2 <= NODES
+            and all(canvas.holds(x, y) for x, y in zip(v[::2], v[1::2], strict=True))
+            and all(a < b for a, b in pairwise(v[1::2] if kind == "x" else v[::2]))
+        )
+    return (kind, v) if ok else None
+
+
+def _spread(n: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Owner and index of n[i] samples of each curve i, flattened."""
+    owner = np.repeat(np.arange(len(n)), n)
+    return owner, np.arange(len(owner)) - (np.cumsum(n) - n)[owner]
+
+
+def _horner(a: np.ndarray, r: np.ndarray) -> np.ndarray:
+    """Polynomial with ascending coefficients a (last axis) at r."""
+    p = a[..., -1]
+    for j in range(NODES - 2, -1, -1):
+        p = p * r + a[..., j]
+    return p
+
+
+def _samples(curves: tuple[Curve, ...]) -> Iterator[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Dense samples along the ellipses, then along the polynomial curves: owner index, x, y."""
+    if len(ell := np.array([i for i, (kind, _) in enumerate(curves) if kind == "ellipse"], int)):
+        x, y, rx, ry = np.array([curves[i][1] for i in ell], float).T
+        n = (LANG.density * 4 * (rx + ry)).astype(int) + 2  # 4 (rx + ry) is its L1 length
+        owner, i = _spread(n)
+        t = (2 * np.pi / (n - 1))[owner] * i
+        yield ell[owner], x[owner] + rx[owner] * np.cos(t), y[owner] + ry[owner] * np.sin(t)
+    if len(pol := np.array([i for i, (kind, _) in enumerate(curves) if kind != "ellipse"], int)):
+        n = np.array([len(curves[i][1]) // 2 for i in pol])
+        uf = np.zeros((len(pol), NODES, 2))
+        for row, i in enumerate(pol):
+            kind, v = curves[i]
+            uf[row, : n[row]] = np.reshape(v, (-1, 2))[:, ::-1] if kind == "x" else np.reshape(v, (-1, 2))
+        u, c = uf[..., 0], uf[..., 1]
+        u0 = u[:, 0].copy()
+        u -= u0[:, None]  # local nodes: each curve starts at r = 0 and spans du
+        du = u[np.arange(len(pol)), n - 1]
+        pad = np.arange(NODES) >= n[:, None]
+        u[pad] = (du[:, None] + np.arange(1, NODES + 1))[pad]  # distinct nodes past the domain; their terms are 0
+        for j in range(1, NODES):  # divided differences
+            c[:, j:] = (c[:, j:] - c[:, j - 1 : -1]) / (u[:, j:] - u[:, :-j])
+        c[pad] = 0
+        a = c[:, -1:]
+        for j in range(NODES - 2, -1, -1):  # Newton form to ascending powers of r
+            a = np.pad(a, ((0, 0), (1, 0))) - u[:, j : j + 1] * np.pad(a, ((0, 0), (0, 1)))
+            a[:, 0] += c[:, j]
+        probe = _horner(a[:, None], du[:, None] * np.linspace(0, 1, LANG.probe))
+        n = (LANG.density * (du + np.abs(np.diff(probe)).sum(1))).astype(int) + 2
+        owner, i = _spread(n)
+        r = (du / (n - 1))[owner] * i
+        s, f = u0[owner] + r, _horner(a[owner], r)
+        swap = np.array([curves[i][0] == "x" for i in pol])[owner]
+        yield pol[owner], np.where(swap, f, s), np.where(swap, s, f)
+
+
+def _number(a: float) -> str:
+    return np.format_float_positional(a, precision=6, unique=False, fractional=False, trim="-")
+
+
+def desmos(line: str) -> str:
+    """The line as a Desmos equation (LaTeX)."""
+    kind, *nums = line.split()
+    v = [int(n) for n in nums]
+    if kind == "ellipse":
+        x, y, rx, ry = v
+        return rf"\frac{{(x-{x})^{{2}}}}{{{rx}^{{2}}}}+\frac{{(y-{y})^{{2}}}}{{{ry}^{{2}}}}=1"
+    pts = np.array(v, float).reshape(-1, 2)
+    u, f = (pts[:, 0], pts[:, 1]) if kind == "y" else (pts[:, 1], pts[:, 0])
+    var = "x" if kind == "y" else "y"
+    c = np.polyfit(u, f, len(u) - 1)
+    degree = len(c) - 1
+    terms = [
+        _number(a) + (f"{var}^{{{degree - i}}}" if degree - i > 1 else var if degree - i else "")
+        for i, a in enumerate(c)
+        if abs(a) > 1e-9
+    ]
+    poly = "+".join(terms).replace("+-", "-") or "0"
+    return rf"{kind}={poly}\left\{{{int(u[0])}\le {var}\le {int(u[-1])}\right\}}"
+
+
+def _collapse(keys: np.ndarray) -> np.ndarray:
+    """Keys without repeats in a row."""
+    return keys[np.diff(keys, prepend=-1) != 0]
 
 
 @dataclass(frozen=True, slots=True)
 class Program:
     canvas: Canvas
-    shapes: tuple[Shape, ...]
+    curves: tuple[Curve, ...]
     invalid: int = 0  # malformed lines: they draw nothing but count toward the budget
 
     @property
     def lines(self) -> int:
-        return len(self.shapes) + self.invalid
+        return len(self.curves) + self.invalid
 
     @classmethod
     def parse(cls, text: str, canvas: Canvas) -> Self:
-        shapes: list[Shape] = []
-        invalid = 0
-        for line in text.splitlines():
-            if not line.strip():
-                continue
-            shape = parse_line(line, canvas)
-            if shape is None:
-                invalid += 1
-            else:
-                shapes.append(shape)
-        return cls(canvas, tuple(shapes), invalid)
+        parsed = [parse_line(line, canvas) for line in text.splitlines() if line.strip()]
+        curves = tuple(c for c in parsed if c is not None)
+        return cls(canvas, curves, len(parsed) - len(curves))
 
     def text(self) -> str:
-        return "\n".join(shape.text() for shape in self.shapes)
+        return "\n".join(" ".join((kind, *map(str, v))) for kind, v in self.curves)
+
+    def _keys(self) -> np.ndarray:
+        """owner * pixels + flat raster index (row 0 at the top) of every sample on the canvas, runs collapsed."""
+        w, h = self.canvas.width, self.canvas.height
+        keys = [np.empty(0)]
+        for owner, x, y in _samples(self.curves):
+            keep = (x >= 0) & (x < w) & (y >= 0) & (y < h)
+            keys.append((owner[keep] * h + h - 1 - np.floor(y[keep])) * w + np.floor(x[keep]))
+        return _collapse(np.concatenate(keys).astype(int))
+
+    def inks(self) -> list[np.ndarray]:
+        """Flat raster indices each curve inks, once each, in curve order."""
+        owner, pixel = np.divmod(_collapse(np.sort(self._keys())), self.canvas.width * self.canvas.height)
+        return np.split(pixel, np.searchsorted(owner, np.arange(1, len(self.curves))))[: len(self.curves)]
 
     def render(self) -> np.ndarray:
-        """Tone raster (row 0 at the top): the background, then every shape in order."""
-        raster = self.canvas.blank()
-        for shape in self.shapes:
-            shape.paint(raster)
-        return raster
+        """Ink raster, row 0 at the top."""
+        drawn = np.zeros(self.canvas.height * self.canvas.width, bool)
+        drawn[self._keys() % drawn.size] = True
+        return drawn.reshape(self.canvas.height, self.canvas.width)

@@ -11,8 +11,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from mathtrace.config import DATA, FRAMES, LANG, SOURCES, Source
-from mathtrace.image import stencil
+from mathtrace.config import DATA, FRAMES, SOURCES, Source
 
 PRIORITY = ("test", "val", "train")  # a frame seen in several splits stays in the one scored hardest
 USER_AGENT = "mathtrace-data/0.1 (https://huggingface.co/gl00mt1t4n)"  # Wikimedia throttles anonymous clients
@@ -82,13 +81,6 @@ def main() -> None:
         for i, bgr in enumerate(kept):
             cv2.imwrite(str(part / source.split / f"{slug(source.title)}-{i}.png"), bgr)
     part.rename(out)
-
-
-def stencils(split: str) -> list[np.ndarray]:
-    """Tone rasters of a split's frames, in path order, without the near-blank ones."""
-    tones = (stencil(cv2.imread(str(p))) for p in sorted((DATA / "frames" / split).iterdir()))
-    n = len(LANG.tones)
-    return [t for t in tones if np.bincount(t.ravel(), minlength=n).min() >= FRAMES.min_minority * t.size]
 
 
 if __name__ == "__main__":

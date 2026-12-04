@@ -1,15 +1,8 @@
-"""Judged eval core: reward over the k grid and AUC with a bootstrap CI over images."""
+"""Judged eval core: AUC with a bootstrap CI over images."""
 
 import numpy as np
 
 from mathtrace.config import EVAL
-from mathtrace.lang import Program
-from mathtrace.reward import mean_iou
-
-
-def curve(program: Program, target: np.ndarray) -> np.ndarray:
-    """Mean IoU of the program's first k shapes for each k in the grid."""
-    return np.array([mean_iou(Program(program.canvas, program.shapes[:k]).render(), target) for k in EVAL.k_grid])
 
 
 def auc(scores: np.ndarray) -> tuple[float, float, float]:

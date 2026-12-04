@@ -3,8 +3,7 @@ from pathlib import Path
 
 import yaml
 
-from mathtrace.config import EVAL, LANG, LICENSES, SOURCES, SYNTH, TRACE
-from mathtrace.lang import KINDS
+from mathtrace.config import EVAL, LANG, LICENSES, SOURCES, TRACE
 
 RECIPES = Path(__file__).parents[1] / "recipes"
 
@@ -25,20 +24,10 @@ def test_sft_keeps_the_longest_row():
     assert recipe("sft.yaml")["max_length"] >= TRACE.prompt_tokens + LANG.max_new_tokens(LANG.k_max)
 
 
-def test_angle_steps_cover_a_half_turn_once():
-    span = LANG.angle_step_deg * LANG.angle_steps
-    assert span - LANG.angle_step_deg < 180 <= span
-
-
 def test_k_grid_is_log_spaced_within_budget():
     assert len({b / a for a, b in pairwise(EVAL.k_grid)}) == 1
     assert set(EVAL.judged_k) <= set(EVAL.k_grid)
     assert EVAL.k_grid[-1] <= LANG.k_max
-
-
-def test_shape_mix_covers_every_shape():
-    assert len(SYNTH.shape_mix) == len(KINDS)
-    assert abs(sum(SYNTH.shape_mix) - 1) < 1e-9
 
 
 def test_films_are_licensed_and_never_shared_across_splits():
