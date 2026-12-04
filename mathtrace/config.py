@@ -37,7 +37,6 @@ class Lang:
 class Stencil:
     blur: int = 3  # Gaussian kernel, applied after resizing to Lang.canvas_long
     clean: int = 3  # open+close kernel: drops 1-2 px specks and pinholes
-    levels: int = 2  # tones from one global threshold; v2 uses 3
 
 
 @dataclass(frozen=True, slots=True)
