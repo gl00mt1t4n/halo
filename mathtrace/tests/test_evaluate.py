@@ -3,8 +3,21 @@ import sys
 from pathlib import Path
 
 import numpy as np
+from conftest import COMPLETE
 
-from mathtrace.evaluate import auc
+from mathtrace.config import EVAL
+from mathtrace.evaluate import auc, curve
+from mathtrace.lang import Program
+from mathtrace.reward import score
+
+
+def test_curve_scores_the_first_k_lines_at_each_k(face):
+    # Six lines: the budget-k prefix holds the first min(k, 6), so the curve is flat once k passes 6.
+    def first(k: int) -> float:
+        return score(Program.parse("\n".join(COMPLETE[:k]), face.canvas).inks(), face)[0]
+
+    program = Program.parse("\n".join(COMPLETE[:6]), face.canvas)
+    assert np.array_equal(curve(program, face), [first(min(k, 6)) for k in EVAL.k_grid])
 
 
 def test_auc_is_the_mean_of_image_means_with_a_bootstrap_ci():

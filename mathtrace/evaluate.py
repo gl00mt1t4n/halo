@@ -1,8 +1,16 @@
-"""Judged eval core: AUC with a bootstrap CI over images."""
+"""Judged eval core: score over the k grid and AUC with a bootstrap CI over images."""
 
 import numpy as np
 
 from mathtrace.config import EVAL
+from mathtrace.lang import Program
+from mathtrace.reward import Target, score
+
+
+def curve(program: Program, target: Target) -> np.ndarray:
+    """Score of the program's first k lines for each k in the grid."""
+    inks = program.inks()
+    return np.array([score(inks[:k], target)[0] for k in EVAL.k_grid])
 
 
 def auc(scores: np.ndarray) -> tuple[float, float, float]:

@@ -1,4 +1,5 @@
-"""Film frames: download the open films, sample at a fixed interval, dedup by dHash across splits, write PNGs."""
+"""Film frames: download the open films, sample at a fixed interval, dedup by dHash across splits, write PNGs;
+then their drawing targets."""
 
 import re
 import shutil
@@ -11,7 +12,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from mathtrace import image
 from mathtrace.config import DATA, FRAMES, SOURCES, Source
+from mathtrace.reward import Target
 
 PRIORITY = ("test", "val", "train")  # a frame seen in several splits stays in the one scored hardest
 USER_AGENT = "mathtrace-data/0.1 (https://huggingface.co/gl00mt1t4n)"  # Wikimedia throttles anonymous clients
@@ -44,9 +47,7 @@ def frames(video: Path) -> list[np.ndarray]:
         paths = sorted(Path(tmp).iterdir())
         keep = np.linspace(0, len(paths) - 1, min(len(paths), FRAMES.per_film)).round().astype(int)
         film = np.stack([cv2.imread(str(paths[i])) for i in keep])
-    lit = film.max(axis=(0, 3)) > FRAMES.bars
-    rows, cols = np.flatnonzero(lit.any(1)), np.flatnonzero(lit.any(0))
-    return list(film[:, rows[0] : rows[-1] + 1, cols[0] : cols[-1] + 1])
+    return list(image.crop_bars(film))
 
 
 def dhash(bgr: np.ndarray) -> int:
@@ -81,6 +82,12 @@ def main() -> None:
         for i, bgr in enumerate(kept):
             cv2.imwrite(str(part / source.split / f"{slug(source.title)}-{i}.png"), bgr)
     part.rename(out)
+
+
+def targets(split: str) -> list[Target]:
+    """Drawing targets of a split's frames, in path order, without the near-blank ones."""
+    found = (image.targets(cv2.imread(str(p))) for p in sorted((DATA / "frames" / split).iterdir()))
+    return [t for t in found if FRAMES.min_minority <= t.dark.mean() <= 1 - FRAMES.min_minority]
 
 
 if __name__ == "__main__":
