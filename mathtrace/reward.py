@@ -1,4 +1,7 @@
-"""What a frame asks to be drawn, and how a drawing scores against it. Numpy only: the judged eval image has no cv2."""
+"""What a frame asks to be drawn, and the GRPO reward and eval score of a drawing against it.
+
+Numpy only: the judged eval image has no cv2.
+"""
 
 from dataclasses import dataclass
 from functools import cache
@@ -6,7 +9,7 @@ from functools import cache
 import numpy as np
 
 from mathtrace.config import SCORE
-from mathtrace.lang import Canvas
+from mathtrace.lang import Canvas, Program
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,3 +69,46 @@ def pool(mask: np.ndarray) -> np.ndarray:
     """Share of each tone cell the mask covers."""
     cell, area = cells(*mask.shape)
     return np.bincount(cell, mask.ravel(), len(area)) / area
+
+
+def f1(p: float, r: float) -> float:
+    return 2 * p * r / (p + r) if p + r else 0.0
+
+
+def combine(
+    darkness: np.ndarray, precision: float, recall: np.ndarray, t: Target
+) -> tuple[float, float, float, float]:
+    """(total, tone, outline, detail) from the ink's share of each tone cell, mean line precision and both recalls."""
+    tone = 1 - np.abs(np.minimum(1, SCORE.spacing * darkness) - t.shade).mean()
+    parts = (tone, f1(precision, recall[0]), f1(precision, recall[1]))
+    return float(np.dot(SCORE.weights, parts)), *map(float, parts)
+
+
+def score(inks: list[np.ndarray], t: Target) -> tuple[float, float, float, float]:
+    """(total, tone, outline, detail) of a drawing given as the pixels each line inks (Program.inks).
+
+    tone: 1 - mean darkness error on SCORE.cell blocks; hatching every SCORE.spacing px reads as fully dark.
+    outline, detail: soft F-scores of the ink on light areas against the edge lines and the interior ink lines.
+    Recall credits a target line pixel by its distance to that ink (credit), and detail recall is averaged per
+    feature (connected ink line), so an eye counts as much as its size, capped at SCORE.feature_px.
+    Precision is per line: a line is justified where it runs inside dark areas or near a target line.
+    """
+    inks = [i for i in inks if len(i)]
+    drawn = np.zeros(t.dark.size, bool)
+    precision = 0.0
+    if inks:
+        px = np.concatenate(inks)
+        drawn[px] = True
+        n = np.array([len(i) for i in inks])
+        justified = np.maximum(t.near_line.ravel()[px], t.dark.ravel()[px])
+        precision = (np.add.reduceat(justified, np.cumsum(n) - n) / n).mean()
+    recall = t.recall @ credit(near((drawn & ~t.dark.ravel()).reshape(t.dark.shape), t.lines))
+    return combine(pool(drawn.reshape(t.dark.shape)), precision, recall, t)
+
+
+def reward(text: str, target: Target, k: int, *, finished: bool) -> float:
+    """Score of the drawn program; 0 when the output was cut off or uses more than k lines."""
+    program = Program.parse(text, target.canvas)
+    if not finished or program.lines > k:
+        return 0.0
+    return score(program.inks(), target)[0]

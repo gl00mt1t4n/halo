@@ -2,6 +2,7 @@ import cv2
 import numpy as np
 import pytest
 
+from mathtrace.config import SCORE
 from mathtrace.image import targets
 from mathtrace.reward import Target
 
@@ -12,6 +13,22 @@ STROKES = ((150, 138, 180, 142), (204, 142, 234, 138), (170, 62, 214, 62), *((14
 INK = [f"ellipse {x} {y} {rx} {ry}" for x, y, rx, ry in (HEAD, *EYES)] + [
     f"y {a} {b} {c} {d}" for a, b, c, d in STROKES
 ]
+
+
+def hatching() -> list[str]:
+    """Rows every SCORE.spacing px across the dark background, stopping at the head."""
+    x, y, rx, ry = HEAD
+    lines = []
+    for row in range(SCORE.spacing // 2, H, SCORE.spacing):
+        half = rx * np.sqrt(max(0, 1 - ((row - y) / ry) ** 2))
+        spans = ((0, int(x - half) - 1), (int(x + half) + 2, W)) if half else ((0, W),)
+        lines += [f"y {a} {row} {b} {row}" for a, b in spans]
+    return lines
+
+
+# Everything the frame shows, as the language draws it. The head is traced on its light side, 2 px inside the ink
+# ring, where outline targets lie.
+COMPLETE = [f"ellipse {HEAD[0]} {HEAD[1]} {HEAD[2] - 2} {HEAD[3] - 2}", *INK[1:], *hatching()]
 
 
 def at(x: int, y: int) -> tuple[int, int]:
