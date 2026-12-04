@@ -7,7 +7,12 @@ requires-python = "==3.12.*"
 dependencies = ["numpy==2.4.6"]
 
 [dependency-groups]
-dev = ["pytest", "pyyaml", "ruff"]
+dev = [
+    "opencv-python-headless>=5.1.0.95",
+    "pytest",
+    "pyyaml",
+    "ruff",
+]
 
 [tool.uv]
 package = false
