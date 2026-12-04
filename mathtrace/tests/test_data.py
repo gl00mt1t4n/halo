@@ -7,7 +7,6 @@ import pytest
 from mathtrace import data
 from mathtrace.config import FRAMES, Source
 
-# Neighbours differ sharply in luma: ffmpeg scored a red-to-green cut (equal luma) below FRAMES.scene_cut.
 COLOURS = {
     "red": (0, 0, 255),
     "white": (255, 255, 255),
@@ -52,8 +51,9 @@ def test_dedup_keeps_a_shared_frame_once_in_the_highest_priority_split():
 
 
 def video(tmp_path, colours: list[str]) -> str:
-    path = tmp_path / "cuts.mkv"
-    inputs = "".join(f"color=c={c}:s=640x360:r=10:d=1[v{i}];" for i, c in enumerate(colours))
+    # One flat colour per sampling interval, so each sample names the interval it came from.
+    path = tmp_path / "intervals.mkv"
+    inputs = "".join(f"color=c={c}:s=640x360:r=10:d={FRAMES.every_s}[v{i}];" for i, c in enumerate(colours))
     graph = inputs + "".join(f"[v{i}]" for i in range(len(colours))) + f"concat=n={len(colours)}"
     subprocess.run(["ffmpeg", "-v", "error", "-filter_complex", graph, "-c:v", "ffv1", path], check=True)
     return path
@@ -63,10 +63,8 @@ def colour(bgr: np.ndarray) -> str:
     return min(COLOURS, key=lambda c: np.abs(bgr.mean((0, 1)) - COLOURS[c]).sum())
 
 
-@pytest.mark.parametrize(
-    ("per_film", "expected"), [(8, ["white", "blue", "yellow", "black"]), (2, ["white", "black"])]
-)
-def test_frames_returns_one_frame_per_scene_cut_within_the_cap(tmp_path, monkeypatch, per_film, expected):
+@pytest.mark.parametrize(("per_film", "expected"), [(8, list(COLOURS)), (2, ["red", "black"])])
+def test_frames_samples_one_frame_per_interval_within_the_cap(tmp_path, monkeypatch, per_film, expected):
     monkeypatch.setattr(data, "FRAMES", dataclasses.replace(FRAMES, per_film=per_film))
     got = data.frames(video(tmp_path, list(COLOURS)))
     assert [colour(f) for f in got] == expected

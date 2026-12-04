@@ -1,4 +1,4 @@
-"""Film frames: download the open films, cut at scene changes, dedup by dHash across splits, write PNGs."""
+"""Film frames: download the open films, sample at a fixed interval, dedup by dHash across splits, write PNGs."""
 
 import re
 import shutil
@@ -35,13 +35,11 @@ def download(source: Source) -> Path:
 
 
 def frames(video: Path) -> list[np.ndarray]:
-    """BGR frames at ffmpeg scene cuts, long side FRAMES.long_side, evenly thinned to FRAMES.per_film."""
+    """BGR frames every FRAMES.every_s seconds, long side FRAMES.long_side, evenly thinned to FRAMES.per_film."""
     side = FRAMES.long_side
     with tempfile.TemporaryDirectory() as tmp:
-        vf = f"select=gt(scene\\,{FRAMES.scene_cut}),scale={side}:{side}:force_original_aspect_ratio=decrease"
-        subprocess.run(
-            ["ffmpeg", "-v", "error", "-i", video, "-vf", vf, "-fps_mode", "vfr", f"{tmp}/%06d.bmp"], check=True
-        )
+        vf = f"fps=1/{FRAMES.every_s},scale={side}:{side}:force_original_aspect_ratio=decrease"
+        subprocess.run(["ffmpeg", "-v", "error", "-i", video, "-vf", vf, f"{tmp}/%06d.bmp"], check=True)
         paths = sorted(Path(tmp).iterdir())
         keep = np.linspace(0, len(paths) - 1, min(len(paths), FRAMES.per_film)).round().astype(int)
         return [cv2.imread(str(paths[i])) for i in keep]
