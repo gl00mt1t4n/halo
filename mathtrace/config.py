@@ -67,7 +67,7 @@ class Synth:
 @dataclass(frozen=True, slots=True)
 class Frames:
     scene_cut: float = 0.3  # ffmpeg scene-change score that starts a new frame
-    per_film: int = 256
+    per_film: int = 384  # 8 train films cover the 2048 GRPO prompts after filtering and dedup
     min_minority: float = 0.05  # drop near-blank stencils
     dedup_bits: int = 6  # dHash distance treated as the same frame, checked across all splits
 
@@ -96,15 +96,6 @@ SOURCES = (
     Source("Elephants Dream", "CC-BY-2.5", "test"),
     Source("Steamboat Willie", "PD-US", "test"),
 )
-
-
-@dataclass(frozen=True, slots=True)
-class Stills:
-    """AI-generated flat-shaded stills: the anime look, and ours to publish."""
-
-    train: int = 1024
-    test: int = 32  # held-out subjects
-    style: str = "flat cel-shaded 2D animation film still, bold simple shapes, strong light and dark contrast"
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,7 +149,6 @@ STENCIL = Stencil()
 TRACE = Trace()
 SYNTH = Synth()
 FRAMES = Frames()
-STILLS = Stills()
 SEARCH = Search()
 GRPO = Grpo()
 EVAL = Eval()

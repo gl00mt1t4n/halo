@@ -22,30 +22,30 @@ v2, only through gate G3: three tones, then line art. Later: shading, colour, an
 
 ```mermaid
 flowchart LR
-  F[film frames / AI stills] --> ST[Stencil] --> T[(target tones)]
-  R[random / LLM scene] --> RN[Renderer] --> T
+  F[film frames] --> ST[Stencil] --> T[(target tones)]
+  R[random / LLM scene] --> RN[Program.render] --> T
   T --> TR[Tracer] --> P[prompt]
-  P --> M[model] --> X[program text] --> L[parse] --> RN2[Renderer] --> SC[mean IoU] --> W[reward]
+  P --> M[model] --> X[program text] --> L[Program.parse] --> RN2[Program.render] --> SC[mean IoU] --> W[reward]
   T --> SC
 ```
 
 | Module | Holds | Imports | Runs in |
 |---|---|---|---|
 | `config.py` | knob dataclasses | stdlib | everywhere |
-| `lang.py` | `Poly`, `Ellipse`, `Super` (frozen, slots; `outline()`, `text()`, `desmos()`); `Program.parse(text, canvas, k)`, `.text()`, `.desmos_state()` | numpy | Halo image |
-| `render.py` | `Renderer.render(program) -> tones`; `mean_iou(pred, target)`; `reward(text, target, k)` | numpy, pillow | Halo image |
+| `lang.py` | `Canvas`; `Poly`, `Ellipse`, `Super` (frozen, slots; `build`, `text`, `paint`); `Program.parse`, `.text`, `.render`; Desmos export lands with the demo | numpy | Halo image |
+| `reward.py` | `mean_iou(pred, target)`; `reward(text, target, canvas, k, finished=)` | numpy | Halo image |
 | `image.py` | `Stencil(path) -> tones`; `Tracer.prompt(tones, k)`; `Tracer.topk(tones, k) -> Program` | opencv | data build |
-| `data.py` | `SceneSampler`; frame extraction (ffmpeg); dHash dedup and splits; Nebius scenes; OpenAI stills; HF push | opencv, openai, hf-hub | local, Modal CPU |
+| `data.py` | `SceneSampler`; frame extraction (ffmpeg); dHash dedup and splits; Nebius scenes; HF push | opencv, openai (client for Nebius), hf-hub | local, Modal CPU |
 | `search.py` | `GreedySearch(k, shapes) -> Program` with bounding-box-local confusion updates | numpy | Modal CPU fan-out |
-| `evaluate.py` | greedy generation (transformers) → reward over the k grid → AUC with bootstrap CI; `python -m mathtrace.evaluate` is the judged `eval_command` | numpy, pillow, transformers, peft | Halo image |
+| `evaluate.py` | greedy generation (transformers) → reward over the k grid → AUC with bootstrap CI; `python -m mathtrace.evaluate` is the judged `eval_command` | numpy, transformers, peft | Halo image |
 | `rounds.py` | one GRPO round: sample (vLLM) → reward → `round.jsonl` → offline GRPO → merge | | Modal |
 | `modal_app.py` | images from `config.TRAIN_IMAGE` / `SAMPLE_IMAGE`, volume, GPU functions | modal | Modal |
 | `recipes/` | `sft.yaml`, `grpo.yaml` (Halo configs, submitted as `finetune.recipe`) | | Halo |
 
 Design rules:
 
-- The judged eval reruns in the public Halo image with nothing installed: numpy 2.4.6, pillow 13.0.0, transformers, peft; no OpenCV, no vLLM. Core modules (`lang`, `render`, `evaluate`) use only those; a test imports them with `cv2` blocked. Eval prompts and targets are precomputed and published.
-- Every shape reduces to an outline polygon and the renderer fills polygons in order with PIL: one code path, C speed.
+- The judged eval reruns in the public Halo image with nothing installed: numpy 2.4.6, transformers, peft; no OpenCV, no vLLM. Core modules (`lang`, `reward`, `evaluate`) use only those; a test imports them with `cv2` blocked. Eval prompts and targets are precomputed and published.
+- Exact rasterization in numpy: pixel (i, j) is the unit square [i, i+1]×[j, j+1] and is painted when its centre lies inside the shape, the rule Desmos draws by. Pillow's polygon fill was measured ~4% off on integer polygons and +14% on small circles, so it is not used.
 - `mean_iou` builds the confusion matrix with one `np.bincount` and averages IoU over tones present in either raster.
 - Sampling uses Halo's own vLLM image (`vllm-0.32.0-1.3.0`): about 5× faster than transformers for 4k-token outputs.
 - Rounds chain by merging: round r trains a fresh LoRA on round r-1's merged weights (`scripts/after_training/merge_peft_adapters.py`).
@@ -54,15 +54,7 @@ Design rules:
 
 ## 3. Contracts (*spec*)
 
-Program, one shape per line, painted in order over the prompt's background:
-
-```
-poly X Y X Y X Y [... up to 8 corners] TONE
-ellipse X Y RX RY A TONE
-super X Y RX RY A N TONE
-```
-
-Integers only. X 0..W-1, Y 0..H-1 (y up), RX and RY 1..255, A = 7° steps 0..25 counterclockwise, N indexes `Lang.super_n`, TONE in `Lang.tones`.
+Program grammar and reward: the docstrings of `lang.py` and `reward.reward` (the code is the spec).
 
 Prompt: a fixed system spec (≤ `Trace.system_tokens`), then
 
@@ -70,8 +62,6 @@ Prompt: a fixed system spec (≤ `Trace.system_tokens`), then
 canvas W H background TONE budget K
 TONE X Y X Y ...     one traced region per line, outer regions first
 ```
-
-Reward: `mean_iou(render(valid lines), target)`. It is 0 with more than K lines, or without a stop token within `Lang.max_new_tokens(K)`. Invalid lines draw nothing and still count toward K.
 
 Metric: AUC = mean over `Eval.k_grid` (log-spaced) of the mean reward over images, with a 95% bootstrap CI over images. Also reported: valid-line rate, lines used / K, output tokens.
 
@@ -99,9 +89,9 @@ Reward-hacking watch every round: render the 10 best outputs per k and look; cou
 
 | Day | Work | Exit check |
 |---|---|---|
-| D1 Dec 3–4 | env, knobs, checks (done); `lang`, `render` and their tests; `modal_app` reads images from config; smoke run | tests green; perf budgets met; smoke SFT exits 0 |
+| D1 Dec 3–4 | env, knobs, checks, `lang` + `reward` with tests (done); `modal_app` reads images from config; smoke run | tests green; perf budgets met; smoke SFT exits 0 |
 | D2 Dec 4 | `Stencil`, `Tracer`, prompt; tracer top-k and GreedySearch; film download and splits | G0; agent-text ablation (section 9) |
-| D3 Dec 5 | SFT set (random + Nebius), AI stills (OpenAI), eval sets; private HF push; base-model and frontier baselines | dedup across splits; licenses recorded |
+| D3 Dec 5 | SFT set (random + Nebius), film frames, eval sets; private HF push; base-model and frontier baselines | dedup across splits; licenses recorded |
 | D4 Dec 6 | SFT pilot (`--max_steps 50` on 2k rows: throughput, loss) → full SFT → merge | G1 |
 | D5–6 Dec 7–8 | GRPO rounds | G2; G3 on Dec 7 12:00 UTC |
 | D7 Dec 9 | test-set eval with the judged command; demo Space; write-up; publish; trajectories | section 10 |
@@ -111,9 +101,9 @@ Reward-hacking watch every round: render the 10 best outputs per k and look; cou
 
 | Module | Must fail when | Perf budget |
 |---|---|---|
-| lang | text round trip breaks; out-of-range or extra fields pass; more than k lines pass; Desmos inequality disagrees with the raster at probe points | |
-| render | a later shape is not on top; y is not up; ellipse or super area is off the analytic area by > 1%; the exact program does not score 1 | 128 shapes on 256×138 ≤ 5 ms |
-| reward | empty, all-background or full-canvas outputs beat tracer top-1; a tone absent from both rasters counts | 4096 rewards ≤ 30 s on one core |
+| lang | text round trip breaks; malformed lines pass or go uncounted; a later shape is not on top; y is not up; rotation is clockwise; ellipse or super area is off the analytic area by > 1%; a full-canvas polygon misses a pixel | 128 shapes on 256×138 ≤ 5 ms |
+| reward | the exact program does not score 1; cut-off or over-budget output scores above 0; empty or full-canvas output scores above 0.5; a tone absent from both rasters counts | 4096 rewards ≤ 30 s on one core |
+| demo | Desmos export disagrees with the raster at probe points | |
 | image | the prompt exceeds `Trace.input_tokens`; re-rendered outlines score < 0.97 against the stencil; the stencil is not deterministic | ≤ 20 ms per frame |
 | data | a frame appears in two splits (dHash); a license is outside `LICENSES`; an SFT row exceeds `max_length` | |
 | search | output exceeds k; a seeded run does not reproduce; it loses to tracer top-k at k ≥ 16 | k=128 ≤ 60 s per image |
@@ -122,10 +112,10 @@ Reward-hacking watch every round: render the 10 best outputs per k and look; cou
 ## 8. Data, licensing, compute
 
 - SFT: `Synth.train_rows` pairs. `Synth.llm_share` are scenes written by an open model on Nebius Token Factory (largest instruct model under $1/M output tokens; its id goes in `generated_with`); the rest come from `SceneSampler`. The answer keeps visible shapes only, and its budget is their count.
-- GRPO prompts: `Grpo.rounds × prompts_per_round` stills, half film frames from train films and half AI stills (`Stills`, OpenAI's cheapest image model). Without OpenAI credits, all film frames.
-- Eval: val_real (val films) for gates; test_real (test films) plus `Stills.test` held-out subjects for final numbers only. dHash dedup runs across every split.
+- GRPO prompts: `Grpo.rounds × prompts_per_round` film frames from train films. AI-generated stills are out: the OpenAI credits are Codex-only and cannot call the image API.
+- Eval: val_real (val films) for gates; test_real (test films) for final numbers only. dHash dedup runs across every split.
 - Licenses: `config.SOURCES` lists CC-BY and US public-domain films; check each license on the film's source page before downloading and credit them in the write-up. Copyrighted stills such as Totoro appear only as credited showcase examples, never in datasets.
-- Desmos embed needs an API key: request one on D1. Fallback: our own SVG render plus copyable expressions.
+- Desmos API key is in `.env`; it is public by design and ships in the demo page.
 - Compute (H100 ≈ $3.95/h, cap `USD_CAP`): SFT pilot ~$2, SFT ~$10, GRPO ~$8 per round, evals ~$15, CPU baselines ~$5. Frontier baselines ≤ `Eval.frontier_usd_cap` on OpenRouter.
 
 ## 9. Agent-text audit
@@ -138,7 +128,7 @@ Inventory, 2026-12-03:
 | `AGENTS.md` | 28,644 | every session | Halo | not ours to edit; condition C below measures whether it helps our tasks |
 | `CLAUDE.md` | 38,851 | every session | Halo | same |
 | `agent-docs/`, `human-docs/`, `skills/` | 21.8 MB, 342 KB, 302 KB | on demand | Halo | untouched; the leak audit records which get opened |
-| `mathtrace/PLAN.md` | this file | on demand | us | section 3 goes once `lang`/`render` tests land |
+| `mathtrace/PLAN.md` | this file | on demand | us | grammar and reward contracts moved into `lang.py` and `reward.py` docstrings |
 
 How the old `.omp/AGENTS.md` was classified:
 
@@ -151,13 +141,13 @@ How the old `.omp/AGENTS.md` was classified:
 | 77–100 | git, working mode | judgment | kept, condensed |
 | 102–111 | guidelines | judgment; "no commented-out code" is ruff ERA001 | kept, condensed |
 
-Ablation, pre-registered here before running (D2 evening, once `lang` and `render` exist):
+Ablation, pre-registered here before running (D2 evening, once `lang` and `reward` exist):
 
 - Tasks with hidden probe tests:
-  - T1: add a `rect X Y W H A TONE` shape end to end (parse, render, Desmos, tests).
-  - T2: make `Renderer.render` ≥ 1.5× faster with bit-identical output on 200 seeded programs.
+  - T1: add a `rect X Y W H A TONE` shape end to end (parse, paint, tests).
+  - T2: make `Program.render` ≥ 1.5× faster with bit-identical output on 200 seeded programs.
 - Score per run, 0–10:
-  - T1: probes 6 (round trip 2, render IoU ≥ 0.98 against a reference fill 2, Desmos probe points 2); suite and ruff green 2; diff confined to `mathtrace/` and ≤ 120 lines 2.
+  - T1: probes 6 (round trip 2, paint IoU ≥ 0.98 against a reference fill 2, malformed rect lines rejected 2); suite and ruff green 2; diff confined to `mathtrace/` and ≤ 120 lines 2.
   - T2: bit-identical 4; speedup 4 (linear up to 1.5×); suite and ruff green 2.
 - Conditions, on identical commits that differ only in text:
   - A: all current text.
