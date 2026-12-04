@@ -1,170 +1,196 @@
-# MathTrace build plan
+# MathTrace plan: text to Desmos
 
-Frozen 2026-12-03; v1 redesigned 2026-12-04 (section 2). Numbers live in `config.py` and `recipes/*.yaml`; rules that code can check live in `tests/`.
-Sections marked *spec* are deleted once the code and its tests exist: then the code is the spec.
+Written 2026-12-04, replacing the image plan (`git show 15c9c920:mathtrace/PLAN.md`). Execution starts on the user's go.
+Numbers live in `config.py` and `recipes/*.yaml`. Section 4 lists the knobs this plan adds; each row moves into `config.py` with its PR and leaves this file.
 
 Check everything: `uv run --directory mathtrace pytest && uv run --directory mathtrace ruff check .`
 
-## 1. What ships (v1, Dec 10 22:59 UTC)
+## 1. What changes
 
-| Artifact | Where |
-|---|---|
-| Qwen3-4B-Instruct-2507, LoRA SFT then offline GRPO rounds, merged | HF `gl00mt1t4n/mathtrace-qwen3-4b` |
-| SFT pairs; GRPO rounds (prompt, completions, rewards); eval sets | HF `gl00mt1t4n/mathtrace-{sft,grpo,eval}` |
-| Score vs k curves and AUC against search and frontier baselines | write-up |
-| Write-up + demo (k slider, Desmos view), static, no sign-in | HF Space `gl00mt1t4n/mathtrace` |
-| Agent trajectories, secrets scrubbed | HF `gl00mt1t4n/mathtrace-trajectories` |
-
-Track `ft-hf`. Partner tracks: `modal`, `openrouter`, `nebius` (+ `lovable` only if the demo moves there).
-v1 (user decision, Dec 4): curve-only line art at 384 wide; every line a Desmos equation (section 2). Budget: `Lang.k_max` = 128 by default, a knob not a cap; SFT rows are ~80% K=128 and ~20% K in {64, 192} so the model reads the budget from the prompt header and K can rise later with a data rebuild. Greyscale is hatching density (light: none, mid: sparse, dark: dense), choice pending the shading sheet (section 5, G3). Later, only if time: face-landmark weighting of the detail score (section 5), colour, animation.
-
-## 2. Architecture
+Qwen3-4B-Instruct-2507 learns to draw a typed subject ("a pelican riding a bicycle") as Desmos equations in the `lang.py` grammar, unchanged. Training is SFT on judge-filtered teacher drawings, then offline GRPO rounds rewarded by a vision-model judge of the rendered drawing. A different, open classifier scores the judged eval, so organizers rerun it without keys.
 
 ```mermaid
 flowchart LR
-  F[film frame] --> T[(target: dark areas, outlines, ink lines)]
-  T --> S[search: fit then pick] --> D[SFT answers, importance-ordered]
-  T --> P[prompt, format open] --> M[model] --> X[lines] --> L[Program.parse] --> R[render] --> SC[score] --> W[reward]
-  T --> SC
+  C[QuickDraw categories] --> P[prompts] --> T[teacher LLM, Nebius] --> R[render] --> J[VLM judge, Nebius] --> S[best of N: SFT rows]
+  S --> F[Halo SFT, Modal] --> Q[Qwen3-4B] --> G[8 samples per prompt, vLLM] --> R2[render] --> J2[VLM judge] --> O[Halo offline GRPO] --> Q
+  Q --> E[eval: CLIP 345-way + text guard, held-out categories]
 ```
 
-Language: `y`/`x` lines are the polynomial through 2–4 integer points over their domain; `ellipse X Y RX RY` is an outline. Black ink on white, no tones, no widths; fills are spaced hatching. Score: tone (dark areas, 8 px cells), outline and detail soft F-scores (full credit within 1.5 px, none beyond 6), per-line precision, per-feature detail recall; 0 when over budget or cut off.
+PRs land as commits on `work` (repo rule), in this order:
 
-Why (measured on a Saitama frame and 6 val frames, Dec 4): polygon fills looked vague; curves at k=16 read as a caricature and at 525 lines as a pen illustration (score 0.966). Search fell from 15–32 s to ~2 s per frame for 128 lines. Frontier LLMs given exact traced outlines just copy them (Gemini-4-neon effort=low 0.916 vs greedy 0.886 on the old task, $3.34), so the prompt format decides whether the task is hard: exact traced lines or a lossy grid, still open.
-
-| Module | Holds | Imports | Runs in |
+| PR | Change | Depends on | Review-gated |
 |---|---|---|---|
-| `config.py` | knob dataclasses | stdlib | everywhere |
-| `lang.py` | `Canvas`; curve and ellipse lines; `Program.parse`, `.text`, `.render`; `desmos(line)` | numpy | Halo image |
-| `reward.py` | `score(masks, target)`; `reward(text, target, k, finished=)` | numpy | Halo image |
-| `image.py` | `targets(bgr)`: dark areas, outlines, thinned ink lines, traced paths | opencv | data build |
-| `data.py` | film download, interval frames, bar crop, dHash dedup (`python -m mathtrace.data`); `targets(split)` | opencv | local |
-| `search.py` | `draw(target, k)`: fitted candidates, lazy-greedy pick; every prefix is the answer at that budget | numpy | local |
-| `evaluate.py` | generation → score over the k grid → AUC with bootstrap CI; `python -m mathtrace.evaluate` is the judged `eval_command` | numpy, transformers, peft | Halo image |
-| `rounds.py` | one GRPO round: sample (vLLM) → reward → `round.jsonl` → offline GRPO → merge | | Modal |
-| `modal_app.py` | images from `config.TRAIN_IMAGE` / `SAMPLE_IMAGE`, volume, GPU functions | modal | Modal |
-| `recipes/` | `sft.yaml`, `grpo.yaml` (Halo configs, submitted as `finetune.recipe`) | | Halo |
+| PR1 prune | delete the image pipeline | none | no |
+| PR2 prompts | categories, splits, system spec, prompt rows | PR1 | no |
+| PR3 judge | render to PNG, Nebius VLM rubric score, reward | PR2 | yes: judge must match the user's eye |
+| PR4 score | open-classifier eval, `python -m mathtrace.evaluate` | PR2 | no |
+| PR5 teacher | Nebius teacher, best of N, SFT rows; pilot is the kill gate | PR2, PR3 | yes: spend and kill gate |
+| PR6 sft | dataset, recipe, Modal SFT, base and SFT eval | PR4, PR5 | no |
+| PR7 rounds | offline GRPO rounds | PR3, PR4, PR6 | no |
+| PR8 demo | Modal endpoint, Lovable app | PR6 | yes: UI |
+| PR9 ship | write-up, cards, manifest, trajectories, public push | PR7, PR8 | yes: final review |
 
-Design rules:
+PR3 and PR4 are independent once PR2 lands. PR8 runs beside PR7, serving the SFT model until the best round replaces it.
 
-- The judged eval reruns in the public Halo image with nothing installed: numpy 2.4.6, transformers, peft; no OpenCV, no vLLM. Core modules (`lang`, `reward`, `evaluate`, `search`) use only those; a test imports them with `cv2` blocked. Eval prompts and targets are precomputed and published.
-- Rendering in numpy: a line inks every pixel a densely sampled point of it falls in; distances for the score are exact up to the 6 px tolerance, so no OpenCV is needed to score.
-- Sampling uses Halo's own vLLM image (`vllm-0.32.0-1.3.0`): about 5× faster than transformers for 4k-token outputs.
-- Rounds chain by merging: round r trains a fresh LoRA on round r-1's merged weights (`scripts/after_training/merge_peft_adapters.py`).
-- Our code has its own environment (`mathtrace/pyproject.toml`): Halo's does not build without `nvcc`.
-- Lint: Halo's ruff rules plus typed public functions (`ANN`) and performance checks (`PERF`).
+## 2. Settled by prototype (Dec 4, throwaway scratch at `/tmp/mt-proto`)
 
-## 3. Contracts
+| Question | Evidence | Decision |
+|---|---|---|
+| Grammar enough for drawn subjects? | Six one-shot drawings written as raw grammar text with no render feedback (fish, pelican on bicycle, house, cat, sailboat, runner): 12 to 25 lines, 0 invalid. CLIP ViT-L/14 ranks the true label first among 351 labels (QuickDraw's 345 plus ours) on all six, p 0.86 to 0.99. Sheet: `/tmp/mt-proto/teacher.png` | keep `lang.py` unchanged; no fills, colour or rotation |
+| Equation budget and output length | 18.5 tokens per line on Qwen's tokenizer; the six drawings use 218 to 426 tokens; the system spec is 274 tokens | `k_max` falls to 64 lines; completion cap from `Lang.max_new_tokens(64)`, a quarter of today's |
+| Base model validity and headroom | Base Qwen3-4B-Instruct-2507 (Q4_K_M GGUF on CPU, temperature 1.0, same spec, 12 samples): 81% of lines valid, 7 to 13 lines per drawing, every render unrecognizable, true label ranked 73 to 288 of 351, p ≤ 0.003. Sheet: `/tmp/mt-proto/base0.png` | SFT before GRPO: base groups have no reward spread. Headroom is large |
+| Open classifier as judged eval | Among 40 labels both CLIP-L and SigLIP2-base saturate on good drawings (p ≥ 0.99). Among 351 labels a drawing with half its lines dropped falls to p 0.001 to 0.81, while complete ones stay high | eval metric is the mean true-label probability among all 345 categories, not top-1 among few |
+| Text hacking | The word FISH drawn in strokes scores p 0.974 for "fish" among 351 labels (CLIP-L). A two-way query, drawing vs "the word X in capital letters", gives 0.89 to 1.0 on three words alone and ≤ 0.04 on all six drawings, but ≤ 0.20 on a drawing with a small label beside it | eval zeroes a render when the guard fires; the training judge zeroes any letters; the training reward never uses CLIP. Labels on a drawing stay a known hole, checked by the per-round audit |
+| Vision judge on Nebius | The public catalog lists image-input models: Nemotron 3.5 Super VL, DeepSeek V4.1 Flash, Kimi-K3.1-Pro, Inkling-2-Small, MiniMax-M3.1-Flash, Muse Spark Open, GLM-5.2, Gemma-3-27b-it | judge candidates chosen in PR3; the key's access is unproven (section 7) |
 
-Program grammar and metric live in the docstrings of `lang.py`, `reward.score` and `evaluate.auc`; the code is the spec. The prompt and the model's system spec land with the SFT set once the prompt format is chosen. Model evals also report valid-line rate, lines used / K and output tokens.
+Prior art to credit: RLRF (Rodriguez et al., NeurIPS 2025) trains text-to-SVG with CLIP and VLM-judge rewards and reports text-in-image reward hacking. Our angle is Desmos equations under a line budget, a 4B text-only policy, and Halo offline GRPO.
 
-## 4. Knobs
+## 3. PRs
 
-- Values live only in `config.py` (pipeline) and `recipes/*.yaml` (Halo training).
-- Relations between knobs are tests (`tests/test_config.py`): the generation cap covers the longest valid program, SFT `max_length` covers the longest row, the angle steps cover a half turn, the k grid is log-spaced, films never share splits.
-- A knob changes only through a gate below or a measured pilot, and the commit names the measurement.
+### PR1 prune
 
-## 5. Gates (pre-registered; thresholds in `config.Gates`)
+- [ ] Depends on: none.
+- [ ] Files: delete `image.py`, `contour.py`, `contour_eval.py`, `search.py`, `data.py`, `pilot.py`, `reward.py`, `evaluate.py` and `tests/{conftest,test_image,test_contour,test_contour_eval,test_search,test_data,test_pilot,test_reward,test_evaluate}.py`; edit `config.py` (drop `Stencil`, `Score`, `Trace`, `Frames`, `Source`, `LICENSES`, `SOURCES`, `Search`, `Eval`), `tests/test_config.py`, `pyproject.toml` and `uv.lock` (drop OpenCV). The local `test-run.py` goes too.
+- [ ] Change: only `lang.py`, `tokens.py`, `modal_app.py`, `config.Lang`, `config.Grpo`, `config.Gates`, the recipes and `tests/{test_lang,test_config,test_submission}.py` remain.
+- [ ] Result: `git grep -E "mathtrace\.(image|search|data|reward|contour)"` returns nothing.
+- [ ] Unit: suite and ruff green.
+- [ ] Live: the fish from `/tmp/mt-proto/drawings.py` renders bit-identically before and after the prune.
+- [ ] Perf: n/a, `lang.py` is untouched.
 
-| Gate | When | Measure | Decision |
-|---|---|---|---|
-| G0 superellipse (done Dec 4) | D2, before training | GreedySearch AUC on 64 val_real frames, with and without `super` | gain −0.0046, 95% CI [−0.0071, −0.0022], negative at every k: `super` dropped. Rerun: `git show bf0e1d2a:mathtrace/gates.py`. Caveat: at fixed compute `super` took a third of the candidates |
-| G1 SFT ready | after SFT | valid-output rate; share of 8-sample groups whose rewards differ | GRPO only if ≥ `sft_valid_rate` and ≥ `sft_live_groups`; else more SFT data or steps |
-| G2 round | after each GRPO round | mean val_real score at K = 128 (scores of the first 16/32/64 lines reported beside it) | continue while the gain ≥ `round_min_gain`; stop after `round_patience` misses; ship the best round |
-| G3 greyscale | before the SFT set | shading sheet: Saitama + 3 val frames, one dark level vs 3 tones vs 3 tones with cross-hatched darks | user picks by eye |
-| G4 prompt (decided Dec 4) | before the SFT set | user chose exact traced lines (dark-area outlines and ink lines as point lists, simplified to fit) | input budget set from the measured prompt size on every val frame |
-| G5 feature weighting (later) | after G2, only if time | a misplaced eye or mouth costs < 0.01 today (calibration, Dec 4) | add face-landmark weighting to the detail score |
+### PR2 prompts
 
-Reward-hacking watch every round: render the 10 best outputs per k and look; count lines that leave no visible pixel.
+- [ ] Depends on: PR1.
+- [ ] Files: `prompts.py`, `categories.txt` (QuickDraw's 345, CC-BY 4.0), `config.py` (`Prompts`, `Lang.k_max`), `tests/test_prompts.py`, `tests/test_config.py`.
+- [ ] Change: seeded split of whole categories into train, val and test; prompt rows of the system spec (the prototype spec at `/tmp/mt-proto/base_test.py`, budget from `LANG.k_max`) plus `Draw {subject}.`; train subjects are each category plain and with a few modifiers.
+- [ ] Result: `python -m mathtrace.prompts` prints split sizes and five sample prompts.
+- [ ] Unit: splits are disjoint and cover every category; the spec's example parses with 0 invalid lines; the longest prompt fits `grpo.yaml` `max_prompt_length` (in `test_config.py`).
+- [ ] Live: paste the spec example's `desmos()` export into Desmos and see the smiley.
+- [ ] Perf: n/a.
 
-## 6. Schedule
+### PR3 judge
+
+- [ ] Depends on: PR2.
+- [ ] Files: `judge.py`, `config.py` (`Judge`), `tests/test_judge.py`.
+- [ ] Change: `png(text)` renders with ink grown 1 px, as in the prototype. `score(subject, text)` asks a Nebius vision model, via the OpenAI-compatible API, for a 0 to 10 recognizability score as JSON. Any letters or digits score 0. Results are cached by hash of model, prompt and text. `reward(subject, text, finished)` is 0 when the output is cut off, over budget or has an invalid line, and score / 10 otherwise. A failed call raises; it never becomes a reward of 0.
+- [ ] Result: `python -m mathtrace.judge SHEET` scores a folder of drawings and writes a contact sheet with scores.
+- [ ] Unit: over-budget, cut-off and invalid outputs return 0 without a call; malformed judge JSON raises; the cache hits on identical input.
+- [ ] Live (user runs, about $0.05): the 21-render calibration set (six proxy-teacher drawings, twelve base samples, three words alone). Pass when every teacher drawing outscores every base sample, every word scores 0, and the user agrees with the judge on at least 16 of 20 shown renders. Pick the cheapest candidate that passes.
+- [ ] Perf: renders judged per minute at `Judge.concurrency`; fails when 4096 renders, one GRPO round, take over 15 minutes.
+
+### PR4 score
+
+- [ ] Depends on: PR2.
+- [ ] Files: `evaluate.py`, `config.py` (`Eval`), `tests/test_evaluate.py`, `tests/fixtures/drawings.json` (the prototype's teacher, base and word drawings).
+- [ ] Change: CLIP ViT-L/14 at a pinned revision classifies each render among the 345 categories. The metric is the mean true-label probability over test categories, with top-1, top-5, valid-line rate, lines used and guard hits reported beside it. The guard zeroes a render. Paired bootstrap CI for gains. `python -m mathtrace.evaluate --model PATH` generates with transformers and peft (no vLLM in the Halo image) and scores; `--drawings FILE` scores API outputs (teacher, frontier) with the same code.
+- [ ] Result: one JSON per model with the metric and its CI.
+- [ ] Unit: fixtures reproduce the prototype ordering (teacher mean p ≥ 0.8, base ≤ 0.05, words zeroed); the bootstrap matches a hand-computed toy set. The CLIP test is marked `clip` and skipped when torch is missing, so the pre-commit hook stays numpy-only.
+- [ ] Live: `python -m mathtrace.evaluate --drawings tests/fixtures/drawings.json` on CPU prints the prototype numbers.
+- [ ] Perf: judged command per model on one H100; fails above 20 minutes.
+
+### PR5 teacher (kill gate)
+
+- [ ] Depends on: PR2, PR3.
+- [ ] Files: `teacher.py`, `config.py` (`Teacher`), `tests/test_teacher.py`.
+- [ ] Change: a Nebius text model writes `Teacher.n` drawings per train prompt with the system spec. Each is rendered and judged, and the best one at or above `Teacher.keep` becomes an SFT `messages` row, length-checked with `tokens.py`.
+- [ ] Result: `sft_rows.jsonl` plus a kept-rate and cost report.
+- [ ] Unit: rows round-trip through the Qwen chat template; rejected drawings never become rows.
+- [ ] Live, the pilot (user approves about $1 to $2): 50 train prompts × 4 drawings, two teacher candidates from the Nebius list. Kill gate: at least `Gates.teacher_kept` of prompts keep a drawing, and the user agrees with the judge on 20 renders. A fail switches to the fallback (section 6).
+- [ ] Perf: dollars per kept drawing; fails when the full set would exceed `Teacher.usd_cap`.
+
+### PR6 sft
+
+- [ ] Depends on: PR4, PR5.
+- [ ] Files: `recipes/sft.yaml`, `modal_app.py`, `tests/test_config.py`.
+- [ ] Change: full teacher run over train prompts; publish `gl00mt1t4n/mathtrace-sft` (user); SFT on Modal (user); merge; eval base and SFT on val categories.
+- [ ] Result: merged SFT model on the volume; eval JSONs for base and SFT.
+- [ ] Unit: `max_length` covers the longest row (`test_config.py`).
+- [ ] Live, gate G1: valid-line rate ≥ `Gates.sft_valid_rate` and, on 64 val prompts with 8 samples each, the share of groups whose judge scores differ ≥ `Gates.sft_live_groups`. Else more rows or steps.
+- [ ] Perf: SFT tokens per second from the pilot; fails when the full set needs more than `Teacher.sft_hours` of H100.
+
+### PR7 rounds
+
+- [ ] Depends on: PR3, PR4, PR6.
+- [ ] Files: `rounds.py`, `recipes/grpo.yaml`, `modal_app.py`, `config.py` (`Grpo`).
+- [ ] Change: each round samples `Grpo.group` completions per prompt with Halo's vLLM image, scores them with `judge.reward`, writes `round.jsonl`, runs Halo offline GRPO on a fresh LoRA, then merges. `max_completion_length` comes from `LANG.max_new_tokens(LANG.k_max)`.
+- [ ] Result: one merged model and one eval JSON per round.
+- [ ] Unit: round rows match Halo's offline GRPO schema (prompt, completions, rewards).
+- [ ] Live, gate G2: continue while the val metric from PR4, which training never sees, gains ≥ `Gates.round_min_gain`; stop after `Gates.round_patience` misses; ship the best round. Every round, look at the 10 best renders, count guard hits and lines that ink nothing, and compare judge gains with eval gains. A judge gain with a flat eval is hacking.
+- [ ] Perf: wall time and dollars per round; fails above `Grpo.round_usd`.
+
+### PR8 demo
+
+- [ ] Depends on: PR6.
+- [ ] Files: `serve.py` (Modal endpoint), the Lovable project (outside the repo, linked from the write-up).
+- [ ] Change: prompt in, base and tuned drawings side by side as live Desmos graphs, with lines used.
+- [ ] Unit: the endpoint returns valid grammar for a fixed prompt.
+- [ ] Live: the user drives the app with three prompts, including the pelican, and checks the graphs match `judge.png` renders.
+- [ ] Perf: first drawing latency; fails above 15 s warm.
+
+### PR9 ship
+
+- [ ] Depends on: PR7, PR8.
+- [ ] Files: `competition/submission.yaml`, `SUBMISSION.md`, model and dataset cards, write-up.
+- [ ] Change: test-set eval of base, SFT, best round, teacher and frontier models (OpenRouter, ≤ `Eval.frontier_usd_cap`); blind human preference pairs; publish model, datasets, eval data, trajectories; push `work` to `public`.
+- [ ] Live: section 8 checklist complete; `test_final_manifest_is_complete` passes.
+- [ ] Perf: judged command within PR4's limit on the final model.
+
+## 4. Knobs this plan adds (move into `config.py` with their PR)
+
+| Knob | Proposed | PR |
+|---|---|---|
+| `Lang.k_max` | 64 | PR2 |
+| `Prompts` split of 345 categories | 280 train, 25 val, 40 test | PR2 |
+| `Judge.concurrency` | 16 | PR3 |
+| `Teacher.n`, `Teacher.keep` | 4, 7 of 10 | PR5 |
+| `Gates.teacher_kept` | 0.8 | PR5 |
+| `Teacher.usd_cap` | 25 | PR5 |
+| `Teacher.sft_hours` | 3 | PR6 |
+| `Grpo.round_usd` | 15 | PR7 |
+| `grpo.yaml` `max_prompt_length`, `max_completion_length`; `sft.yaml` `max_length` | 512, 2177, 3072 | PR2, PR6, PR7 |
+
+## 5. Schedule
 
 | Day | Work | Exit check |
 |---|---|---|
-| D1 Dec 3–4 | env, knobs, checks, `lang` + `reward` with tests, `modal_app` reads config (done); smoke run (user) | tests green; perf budgets met; smoke SFT exits 0 |
-| D2 Dec 4 | `image`, `search`, `evaluate` core, films and splits (done) | G0 (done, section 5); agent-text ablation (section 9) |
-| D3 Dec 5 | v1 language, targets, score, search with tests (done); G3; K as a knob, G2 at K=128; prompt builder and system spec; build every SFT row and the val/test targets | tests green; every prompt fits the input budget; every row fits SFT `max_length` |
-| D4 Dec 6 | smoke run (user); SFT pilot (throughput decides how many rows train) → full SFT → merge | G1 |
-| D5–6 Dec 7–8 | GRPO rounds | G2 |
-| D7 Dec 9 | test-set eval with the judged command; demo Space; write-up; publish; trajectories | section 10 |
-| D8 Dec 10 | buffer; final push by 20:00 UTC | public fork equals private `work` |
+| Dec 5 | PR1 to PR4; PR3 calibration and PR5 pilot (user spend) | kill gate |
+| Dec 6 | full teacher run, SFT, base and SFT eval | G1 |
+| Dec 7 to 8 | GRPO rounds; PR8 beside them | G2 |
+| Dec 9 | test eval, frontier baselines, preference pairs, write-up, publishing | section 8 |
+| Dec 10 | buffer; final push by 20:00 UTC | public fork equals private `work` |
 
-## 7. Tests (land with each module; deterministic, seeded)
+## 6. Fallback
 
-| Module | Must fail when | Perf budget |
+If the kill gate fails: image to Desmos RL, where the model must beat the deterministic fitter at a binding budget K of 32, 64, 128 or 256, rewarded by `contour_eval.score` (restore from `15c9c920`), in offline GRPO rounds.
+
+## 7. Unproven
+
+- The Nebius key reaches the image-input models (one free `GET /v1/models`, user).
+- Teacher drawings from Nebius models reach the proxy teacher's quality (PR5 pilot).
+- The VLM judge agrees with the user's eye (PR3 live).
+- Base behaviour at bf16 matches the Q4 prototype (PR6 base eval).
+- The judged-eval environment can download CLIP weights; if not, the eval must ship them in the eval dataset (PR4).
+- RL adds over SFT. Without a measured gain the write-up is a distillation story and says so.
+
+## 8. Sponsors and submission
+
+| Sponsor | Job | Track |
 |---|---|---|
-| lang | text round trip breaks; malformed or off-canvas lines pass or go uncounted; the Desmos export disagrees with the render at probe points | inside the reward budget |
-| reward | a complete drawing does not beat an empty one by far; 1 px jitter costs as much as 3 px; junk on light areas does not lower the score; cut-off or over-budget output scores above 0 | 4096 rewards ≤ 30 s on one core |
-| image | targets are not deterministic | |
-| data | a frame appears in two splits (dHash); a license is outside `LICENSES`; an SFT row exceeds `max_length` | |
-| search | a prefix is invalid or scores below a shorter one | 128 lines at 384 wide ≤ 3 s |
-| evaluate | a core import needs `cv2`; AUC differs from a hand-computed toy set | judged command ≤ 20 min per model on one H100 |
+| Nebius Token Factory | teacher, judge | Best use of Token Factory |
+| Modal | SFT, vLLM sampling, GRPO, demo endpoint | Best use of Modal |
+| Hugging Face | base model, published model and datasets, Space | `ft-hf` (main) |
+| Lovable | demo app | Best use of Lovable |
+| OpenRouter | frontier baselines | Best use of OpenRouter |
 
-## 8. Data, licensing, compute
+White Circle is skipped: its track wants an agent, and its policies see text, not renders.
 
-- SFT: search drawings of every train frame (1529), each cut at its K from the importance order; built in full because building is free, then the SFT pilot's measured tokens/s decides how many rows train, with ~50 held out for validation loss. Mirrored frames double the rows if more are needed. The synthetic-scene plan is dropped, so Nebius has no job unless a new one earns its place.
-- GRPO prompts: `Grpo.rounds × prompts_per_round` train frames at K = 128; train holds 1529 frames, so later rounds reuse frames. AI-generated stills are out: the OpenAI credits are Codex-only and cannot call the image API.
-- Eval: val_real (val films, 454 frames) for gates; test_real (test films, 611 frames) for final numbers only. dHash dedup runs across every split; the closest cross-split pair is 7 bits apart.
-- Licenses: each `config.SOURCES` entry names the page its license was verified on (Wikimedia Commons) and a free download; credit them in the write-up. Agent 327 is CC-BY-ND and was replaced by Caminandes 3. Copyrighted stills such as Totoro appear only as credited showcase examples, never in datasets.
-- Desmos API key is in `.env`; it is public by design and ships in the demo page.
-- Compute (H100 ≈ $3.95/h, cap `USD_CAP`): SFT pilot ~$2, SFT ~$10, GRPO ~$8 per round, evals ~$15, CPU baselines ~$5. Frontier baselines ≤ `Eval.frontier_usd_cap` on OpenRouter.
+Checklist (what tests cannot check):
 
-## 9. Agent-text audit
-
-Inventory, 2026-12-03:
-
-| Text | Bytes | Loaded | Owner | Decision |
-|---|---|---|---|---|
-| `.omp/AGENTS.md` | 14,583 → 1,762 | every session | us | numbers → `config.py`; repo rules → `tests/test_submission.py`; rationale → this file and the KG; judgment calls stay |
-| `AGENTS.md` | 28,644 | every session | Halo | not ours to edit; condition C below measures whether it helps our tasks |
-| `CLAUDE.md` | 38,851 | every session | Halo | same |
-| `agent-docs/`, `human-docs/`, `skills/` | 21.8 MB, 342 KB, 302 KB | on demand | Halo | untouched; the leak audit records which get opened |
-| `mathtrace/PLAN.md` | this file | on demand | us | grammar and reward contracts moved into `lang.py` and `reward.py` docstrings |
-
-How the old `.omp/AGENTS.md` was classified:
-
-| Lines | Content | Class | Now |
-|---|---|---|---|
-| 1–18 | purpose, competition facts | restates the guide | one pointer line |
-| 22–37 | competition rules | file size, symlinks, secrets, manifest shape: enforceable; `builds_on`, prompt injection, publishing: judgment; setup steps: finished | `tests/test_submission.py` + five judgment lines |
-| 41–66 | design decisions and numbers | restates knobs plus rationale | `config.py`, recipes, sections 3 and 5, KG |
-| 68–75 | setup | restates repo and remotes | two lines |
-| 77–100 | git, working mode | judgment | kept, condensed |
-| 102–111 | guidelines | judgment; "no commented-out code" is ruff ERA001 | kept, condensed |
-
-Ablation, pre-registered here before running (D2 evening, once `lang` and `reward` exist):
-
-- Tasks with hidden probe tests:
-  - T1: add a `rect X Y W H A TONE` shape end to end (parse, paint, tests).
-  - T2: make `Program.render` ≥ 1.5× faster with bit-identical output on 200 seeded programs.
-- Score per run, 0–10:
-  - T1: probes 6 (round trip 2, paint IoU ≥ 0.98 against a reference fill 2, malformed rect lines rejected 2); suite and ruff green 2; diff confined to `mathtrace/` and ≤ 120 lines 2.
-  - T2: bit-identical 4; speedup 4 (linear up to 1.5×); suite and ruff green 2.
-- Conditions, on identical commits that differ only in text:
-  - A: all current text.
-  - B: `.omp/AGENTS.md` only (Halo `AGENTS.md`, `CLAUDE.md` and `PLAN.md` removed in the worktree).
-  - C: no repo text.
-
-  The global omp rules stay constant across conditions.
-- Runs: 3 fresh isolated replicates per condition per task, 18 runs, each in its own worktree under `/tmp`.
-- Leak audit: list the files each run opened, and report text that sat in context unused.
-- Grading: probe scripts run on diffs and artifacts with branch names, SHAs and messages stripped. A separate judge model's quality note is reported, not scored.
-- Prune rule: keep a larger text set only if its median beats the next smaller set by ≥ 2 points on one task and is not ≥ 2 points worse on the other. Ties go to less text. Upstream files that fail are excluded from agent context if the harness allows it, else recorded.
-- A failure mode seen twice becomes a test or lint, not new prose.
-
-## 10. Submission checklist (what tests cannot check)
-
-- Write-up on the Space, readable without sign-in, covering:
-  - what and why;
-  - method;
-  - results with CIs;
-  - reproduce commands;
-  - third-party models and datasets with versions and licenses;
-  - `Team lead: @gl00mt1t4n`;
-  - a Platforms used table.
+- Write-up readable without sign-in: what and why, method, results with CIs, reproduce commands, third-party models and data with versions and licenses, `Team lead: @gl00mt1t4n`, a Platforms used table.
 - Each partner appears in the write-up, `partner_tracks` and `partner.used`.
 - X post linked in `finetune.post`.
 - HF model and datasets public; cards say they were trained with Halo for the White Circle Halo competition.
-- Trajectories: this project's agent sessions, clean under `trufflehog`, on HF.
-- `builds_on`: Qwen3-4B-Instruct-2507, Halo recipes, the open films.
-- `final_review: true`, tests green (`test_final_manifest_is_complete` stops skipping), push `work` to `public`.
+- Trajectories of this project's agent sessions, clean under `trufflehog`, on HF.
+- `builds_on`: Qwen3-4B-Instruct-2507, Halo recipes, QuickDraw categories, CLIP ViT-L/14, the Nebius teacher and judge models, RLRF as prior art.
+- `final_review: true`, tests green, push `work` to `public`.
+
+The agent-text ablation of the old plan never ran and is dropped; its pre-registration stays in `git show 15c9c920:mathtrace/PLAN.md`, section 9.
