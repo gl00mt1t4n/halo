@@ -18,7 +18,7 @@ from typing import ClassVar, Self
 
 import numpy as np
 
-from mathtrace.config import LANG
+from mathtrace.config import LANG, SYNTH
 
 TONE = {name: i for i, name in enumerate(LANG.tones)}
 R_MAX = LANG.canvas_long
@@ -180,6 +180,21 @@ class Super:
 
 Shape = Poly | Ellipse | Super
 KINDS: dict[str, type[Shape]] = {k.keyword: k for k in (Poly, Ellipse, Super) if k.keyword in LANG.shapes}
+
+
+def sample_shape(rng: np.random.Generator, canvas: Canvas, kind: str, x: int, y: int, tone: int) -> Shape:
+    """A random shape of this kind around (x, y) on the canvas: log-uniform half extents, uniform corners, angle, n."""
+    rx, ry = np.exp(rng.uniform(*np.log(SYNTH.half_extent), 2)).astype(int).tolist()
+    if kind == "poly":
+        corners = rng.integers(LANG.poly_corners[0], LANG.poly_corners[1] + 1)
+        xs = np.clip(x + rng.integers(-rx, rx + 1, corners), 0, canvas.width)
+        ys = np.clip(y + rng.integers(-ry, ry + 1, corners), 0, canvas.height)
+        order = np.argsort(np.arctan2(ys - y, xs - x))  # corners sorted around (x, y): a simple, star-shaped outline
+        return Poly(tuple(zip(xs[order].tolist(), ys[order].tolist(), strict=True)), tone)
+    angle = int(rng.integers(LANG.angle_steps))
+    if kind == "ellipse":
+        return Ellipse(x, y, rx, ry, angle, tone)
+    return Super(x, y, rx, ry, angle, int(rng.integers(len(LANG.super_n))), tone)
 
 
 def parse_line(line: str, canvas: Canvas) -> Shape | None:
