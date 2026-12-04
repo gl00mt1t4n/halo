@@ -72,6 +72,7 @@ class Frames:
     min_minority: float = 0.05  # drop near-blank stencils
     dedup_bits: int = 6  # dHash distance treated as the same frame, checked across all splits
     long_side: int = 512  # ffmpeg downscale; 2x Lang.canvas_long leaves the stencil detail to blur away
+    bars: int = 24  # brightest value a letterbox bar shows in any frame of its film; codec noise stays below
 
 
 @dataclass(frozen=True, slots=True)

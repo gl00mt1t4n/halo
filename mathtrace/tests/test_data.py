@@ -50,11 +50,11 @@ def test_dedup_keeps_a_shared_frame_once_in_the_highest_priority_split():
     assert kept["val"][0] is b and kept["train"][0] is a
 
 
-def video(tmp_path, colours: list[str]) -> str:
+def video(tmp_path, colours: list[str], size: str = "640x360", pad: str = "") -> str:
     # One flat colour per sampling interval, so each sample names the interval it came from.
     path = tmp_path / "intervals.mkv"
-    inputs = "".join(f"color=c={c}:s=640x360:r=10:d={FRAMES.every_s}[v{i}];" for i, c in enumerate(colours))
-    graph = inputs + "".join(f"[v{i}]" for i in range(len(colours))) + f"concat=n={len(colours)}"
+    inputs = "".join(f"color=c={c}:s={size}:r=10:d={FRAMES.every_s}[v{i}];" for i, c in enumerate(colours))
+    graph = inputs + "".join(f"[v{i}]" for i in range(len(colours))) + f"concat=n={len(colours)}" + pad
     subprocess.run(["ffmpeg", "-v", "error", "-filter_complex", graph, "-c:v", "ffv1", path], check=True)
     return path
 
@@ -69,3 +69,10 @@ def test_frames_samples_one_frame_per_interval_within_the_cap(tmp_path, monkeypa
     got = data.frames(video(tmp_path, list(COLOURS)))
     assert [colour(f) for f in got] == expected
     assert all(f.shape == (288, FRAMES.long_side, 3) for f in got)
+
+
+def test_frames_crop_letterbox_and_pillarbox_bars(tmp_path):
+    # A 384x216 picture boxed in black to 512x288, the long side frames already scale to.
+    got = data.frames(video(tmp_path, ["red", "white"], "384x216", ",pad=512:288:64:36"))
+    assert [f.shape for f in got] == [(216, 384, 3)] * 2
+    assert [colour(f) for f in got] == ["red", "white"]

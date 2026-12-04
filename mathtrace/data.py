@@ -35,14 +35,18 @@ def download(source: Source) -> Path:
 
 
 def frames(video: Path) -> list[np.ndarray]:
-    """BGR frames every FRAMES.every_s seconds, long side FRAMES.long_side, evenly thinned to FRAMES.per_film."""
+    """BGR frames every FRAMES.every_s seconds, scaled to long side FRAMES.long_side in ffmpeg, evenly thinned to
+    FRAMES.per_film, then cropped to the film-wide box outside letterbox or pillarbox bars."""
     side = FRAMES.long_side
     with tempfile.TemporaryDirectory() as tmp:
         vf = f"fps=1/{FRAMES.every_s},scale={side}:{side}:force_original_aspect_ratio=decrease"
         subprocess.run(["ffmpeg", "-v", "error", "-i", video, "-vf", vf, f"{tmp}/%06d.bmp"], check=True)
         paths = sorted(Path(tmp).iterdir())
         keep = np.linspace(0, len(paths) - 1, min(len(paths), FRAMES.per_film)).round().astype(int)
-        return [cv2.imread(str(paths[i])) for i in keep]
+        film = np.stack([cv2.imread(str(paths[i])) for i in keep])
+    lit = film.max(axis=(0, 3)) > FRAMES.bars
+    rows, cols = np.flatnonzero(lit.any(1)), np.flatnonzero(lit.any(0))
+    return list(film[:, rows[0] : rows[-1] + 1, cols[0] : cols[-1] + 1])
 
 
 def dhash(bgr: np.ndarray) -> int:
