@@ -55,3 +55,7 @@ def test_films_are_licensed_and_never_shared_across_splits():
     assert {s.license for s in SOURCES} <= LICENSES
     assert len({s.title for s in SOURCES}) == len(SOURCES)
     assert {s.split for s in SOURCES} == {"train", "val", "test"}
+
+
+def test_films_cite_their_license_page_and_a_direct_download():
+    assert all(s.page.startswith("https://") and s.url.startswith("https://") for s in SOURCES)

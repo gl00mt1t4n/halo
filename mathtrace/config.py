@@ -1,12 +1,14 @@
 """MathTrace pipeline knobs: the only place numbers live. Halo training knobs live in recipes/*.yaml."""
 
 from dataclasses import dataclass
+from pathlib import Path
 
 HALO_VERSION = "1.3.0"  # competition rule: stable 1.3.0 only
 TRAIN_IMAGE = f"public.ecr.aws/whitecircle/halo:hopper-{HALO_VERSION}"
 SAMPLE_IMAGE = f"public.ecr.aws/whitecircle/halo:vllm-0.32.0-{HALO_VERSION}"
 GPU = "H100"
 USD_CAP = 150.0  # total Modal spend before asking the user
+DATA = Path(__file__).parents[1] / "data" / "mathtrace"  # gitignored
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,31 +71,118 @@ class Frames:
     per_film: int = 384  # 8 train films cover the 2048 GRPO prompts after filtering and dedup
     min_minority: float = 0.05  # drop near-blank stencils
     dedup_bits: int = 6  # dHash distance treated as the same frame, checked across all splits
+    long_side: int = 512  # ffmpeg downscale; 2x Lang.canvas_long leaves the stencil detail to blur away
 
 
 @dataclass(frozen=True, slots=True)
 class Source:
     title: str
-    license: str  # verify on the film's source page before downloading
+    license: str
     split: str
+    page: str  # where the license was verified
+    url: str  # smallest free download at least Frames.long_side wide
 
 
 LICENSES = frozenset({"CC-BY-2.5", "CC-BY-3.0", "CC-BY-4.0", "PD-US"})
 SOURCES = (
-    Source("Sintel", "CC-BY-3.0", "train"),
-    Source("Big Buck Bunny", "CC-BY-3.0", "train"),
-    Source("Spring", "CC-BY-4.0", "train"),
-    Source("Coffee Run", "CC-BY-4.0", "train"),
-    Source("Agent 327: Operation Barbershop", "CC-BY-4.0", "train"),
-    Source("Hero", "CC-BY-4.0", "train"),
-    Source("Superman: The Mechanical Monsters", "PD-US", "train"),
-    Source("Gulliver's Travels (1939)", "PD-US", "train"),
-    Source("Sprite Fright", "CC-BY-4.0", "val"),
-    Source("Superman: The Bulleteers", "PD-US", "val"),
-    Source("Wing It!", "CC-BY-4.0", "test"),
-    Source("Charge", "CC-BY-4.0", "test"),
-    Source("Elephants Dream", "CC-BY-2.5", "test"),
-    Source("Steamboat Willie", "PD-US", "test"),
+    Source(
+        "Sintel",
+        "CC-BY-3.0",
+        "train",
+        "https://commons.wikimedia.org/wiki/File:Sintel_movie_4K.webm",
+        "https://video.blender.org/download/web-videos/0eb052d0-fd51-43e6-aa33-ecdbf77a5d40-240.mp4",
+    ),
+    Source(
+        "Big Buck Bunny",
+        "CC-BY-3.0",
+        "train",
+        "https://commons.wikimedia.org/wiki/File:Big_Buck_Bunny_4K.webm",
+        "https://video.blender.org/download/web-videos/bf1f3fb5-b119-4f9f-9930-8e20e892b898-360.mp4",
+    ),
+    Source(
+        "Spring",
+        "CC-BY-4.0",
+        "train",
+        "https://commons.wikimedia.org/wiki/File:Spring_-_Blender_Open_Movie.webm",
+        "https://video.blender.org/download/web-videos/3d95fb3d-c866-42c8-9db1-fe82f48ccb95-240.mp4",
+    ),
+    Source(
+        "Coffee Run",
+        "CC-BY-4.0",
+        "train",
+        "https://commons.wikimedia.org/wiki/File:Coffee_Run_-_Blender_Open_Movie-full_movie.webm",
+        "https://video.blender.org/download/web-videos/ff8fe61b-026f-4f07-b66b-2a790d6f6ab1-240.mp4",
+    ),
+    Source(
+        "Caminandes 3: Llamigos",
+        "CC-BY-3.0",
+        "train",
+        "https://commons.wikimedia.org/wiki/File:Caminandes_3_-_Llamigos_-_Blender_Animated_Short.webm",
+        "https://video.blender.org/download/web-videos/23f3ef79-15dc-44c5-aa45-cf92e78a4509-360.mp4",
+    ),
+    Source(
+        "Hero",
+        "CC-BY-4.0",
+        "train",
+        "https://commons.wikimedia.org/wiki/File:HERO_-_Blender_Open_Movie-full_movie.webm",
+        "https://video.blender.org/download/web-videos/3eb93cab-79a2-4fd5-a636-d42e5c59ddea-536.mp4",
+    ),
+    Source(
+        "Superman: The Mechanical Monsters",
+        "PD-US",
+        "train",
+        "https://commons.wikimedia.org/wiki/File:The_Mechanical_Monsters.webm",
+        "https://upload.wikimedia.org/wikipedia/commons/transcoded/4/49/The_Mechanical_Monsters.webm/The_Mechanical_Monsters.webm.480p.vp9.webm",
+    ),
+    Source(
+        "Gulliver's Travels (1939)",
+        "PD-US",
+        "train",
+        "https://commons.wikimedia.org/wiki/File:Gulliver%27s_Travels_(1939).webm",
+        "https://upload.wikimedia.org/wikipedia/commons/transcoded/b/bb/Gulliver%27s_Travels_%281939%29.webm/Gulliver%27s_Travels_%281939%29.webm.480p.vp9.webm",
+    ),
+    Source(
+        "Sprite Fright",
+        "CC-BY-4.0",
+        "val",
+        "https://commons.wikimedia.org/wiki/File:Sprite_Fright_-_Blender_Open_Movie-full_movie.webm",
+        "https://upload.wikimedia.org/wikipedia/commons/transcoded/7/76/Sprite_Fright_-_Blender_Open_Movie-full_movie.webm/Sprite_Fright_-_Blender_Open_Movie-full_movie.webm.480p.vp9.webm",
+    ),
+    Source(
+        "Superman: The Bulleteers",
+        "PD-US",
+        "val",
+        "https://commons.wikimedia.org/wiki/File:The_Bulleteers.webm",
+        "https://upload.wikimedia.org/wikipedia/commons/transcoded/3/3a/The_Bulleteers.webm/The_Bulleteers.webm.480p.vp9.webm",
+    ),
+    Source(
+        "Wing It!",
+        "CC-BY-4.0",
+        "test",
+        "https://commons.wikimedia.org/wiki/File:WING_IT!_-_Blender_Open_Movie-full_movie.webm",
+        "https://video.blender.org/download/web-videos/bd0084a5-1d26-4816-ab5e-1bad9e2fb990-480.mp4",
+    ),
+    Source(
+        "Charge",
+        "CC-BY-4.0",
+        "test",
+        "https://commons.wikimedia.org/wiki/File:Charge_-_Blender_Open_Movie-full_movie.webm",
+        "https://upload.wikimedia.org/wikipedia/commons/transcoded/7/7a/Charge_-_Blender_Open_Movie-full_movie.webm/Charge_-_Blender_Open_Movie-full_movie.webm.480p.vp9.webm",
+    ),
+    Source(
+        "Elephants Dream",
+        "CC-BY-2.5",
+        "test",
+        "https://commons.wikimedia.org/wiki/File:Elephants_Dream_(2006).webm",
+        "https://video.blender.org/download/web-videos/cccc3e60-0291-4ecc-aa56-39b2e2c7d0d5-360.mp4",
+    ),
+    Source(
+        "Steamboat Willie",
+        "PD-US",
+        "test",
+        "https://commons.wikimedia.org/wiki/File:Steamboat_Willie_(1928)_by_Walt_Disney.webm",
+        "https://upload.wikimedia.org/wikipedia/commons/transcoded/5/5f/Steamboat_Willie_%281928%29_by_Walt_Disney.webm/Steamboat_Willie_%281928%29_by_Walt_Disney.webm.480p.vp9.webm",
+    ),
 )
 
 
