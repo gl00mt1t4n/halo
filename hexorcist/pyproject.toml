@@ -1,0 +1,29 @@
+[project]
+name = "hexorcist"
+version = "0.1.0"
+description = "Hexorcist, the binary surgeon: a local model that decompiles x86-64 assembly to C and patches bugs in assembly, post-trained with Halo"
+requires-python = "==3.12.*"
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest", "pyyaml", "ruff"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = [".."]
+testpaths = ["tests"]
+addopts = "--strict-markers -ra"
+
+[tool.ruff]
+extend = "../pyproject.toml"
+
+[tool.ruff.lint]
+extend-select = ["ANN", "PERF"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["ANN"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["hexorcist"]
