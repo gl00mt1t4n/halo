@@ -65,6 +65,7 @@ class Teacher:
     keep: int = 7  # judge score a drawing needs to become an SFT row
     temperature: float = 1.0
     max_tokens: int = 8192  # reasoning plus the drawing
+    effort: str | None = "low"  # pilot: low kept 22 of 25 prompts for $0.44, default 20 of 25 for $0.68, 34% cut off
     pilot: int = 25  # train prompts in the kill-gate pilot
     usd_cap: float = 25.0  # the full teacher run stops here
 

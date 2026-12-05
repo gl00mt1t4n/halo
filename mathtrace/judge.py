@@ -55,9 +55,9 @@ def png(text: str) -> bytes:
     return buf.getvalue()
 
 
-def chat(model: str, messages: list[dict], max_tokens: int, temperature: float = 0.0) -> dict:
-    """One Nebius chat completion: the parsed response, usage included."""
-    body = {"model": model, "messages": messages, "max_tokens": max_tokens, "temperature": temperature}
+def chat(model: str, messages: list[dict], max_tokens: int, temperature: float = 0.0, **extra: object) -> dict:
+    """One Nebius chat completion: the parsed response, usage included. `extra` joins the request body."""
+    body = {"model": model, "messages": messages, "max_tokens": max_tokens, "temperature": temperature, **extra}
     request = urllib.request.Request(
         JUDGE.url,
         json.dumps(body).encode(),

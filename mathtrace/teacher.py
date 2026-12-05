@@ -30,15 +30,16 @@ def usd(model: str, usage: dict) -> float:
     return (usage["prompt_tokens"] * price_in + usage["completion_tokens"] * price_out) / 1e6
 
 
-def _logged() -> dict[tuple[str, str, int], dict]:
+def _logged() -> dict[tuple[str, str, str | None, int], dict]:
     rows = [json.loads(ln) for ln in LOG.read_text().splitlines()] if LOG.exists() else []
-    return {(r["subject"], r["model"], r["i"]): r for r in rows}
+    return {(r["subject"], r["model"], r.get("effort"), r["i"]): r for r in rows}
 
 
-def _draw(subject: str, model: str, i: int) -> dict:
-    out = judge.chat(model, messages(subject), TEACHER.max_tokens, TEACHER.temperature)
+def _draw(subject: str, model: str, effort: str | None, i: int) -> dict:
+    extra = {"reasoning_effort": effort} if effort else {}
+    out = judge.chat(model, messages(subject), TEACHER.max_tokens, TEACHER.temperature, **extra)
     choice = out["choices"][0]
-    row = {"subject": subject, "model": model, "i": i, "content": choice["message"]["content"] or "",
+    row = {"subject": subject, "model": model, "effort": effort, "i": i, "content": choice["message"]["content"] or "",
            "finished": choice["finish_reason"] == "stop", "usage": out["usage"]}  # fmt: skip
     with _lock, LOG.open("a") as f:
         f.write(json.dumps(row) + "\n")
@@ -49,7 +50,7 @@ def draw(subject_list: list[str]) -> list[dict]:
     """TEACHER.n drawings per subject and teacher model, from the log when already drawn."""
     LOG.parent.mkdir(parents=True, exist_ok=True)
     done = _logged()
-    jobs = [(s, m, i) for s in subject_list for m in TEACHER.models for i in range(TEACHER.n)]
+    jobs = [(s, m, TEACHER.effort, i) for s in subject_list for m in TEACHER.models for i in range(TEACHER.n)]
     with ThreadPoolExecutor(JUDGE.concurrency) as pool:
         return list(pool.map(lambda job: done.get(job) or _draw(*job), jobs))
 
