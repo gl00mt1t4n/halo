@@ -47,54 +47,61 @@ Prior art to credit: RLRF (Rodriguez et al., NeurIPS 2025) trains text-to-SVG wi
 
 ## 3. PRs
 
+Status Dec 5: PR1 to PR5 landed. Kill gate passed, at the threshold. Outcomes:
+
+- PR2: 1120 train prompts, 25 val, 40 test; the longest prompt is 299 Qwen tokens. The Desmos paste is not done yet.
+- PR3: on the 21-render calibration set, DeepSeek-V4.1-Flash scored every teacher drawing 8, base samples 0 to 6 and words 0, which beats Gemma-3-27b (scribbles up to 6, level with teacher) and Nemotron-3.5-VL (empty replies). Spend was under $0.10. Throughput at 4096 renders is unmeasured. Scores saturate at 8 on good drawings, so G1 must confirm the reward still spreads within groups.
+- PR4: on CPU the fixture drawings score 0.80 for the four teacher drawings with a category and 0.0009 for base; the words are zeroed.
+- PR5 pilot, 25 prompts × 4 drawings × 2 teachers, $1.03: 20 of 25 prompts keep a drawing (gate 0.8). DeepSeek-V4.1-Flash keeps all 20 alone, and GLM-5.3-Flash adds none, so it is dropped. 34% of DeepSeek replies hit the 8192-token cap while reasoning. By eye, about 18 of the 20 kept drawings deserve the score, and the hot air balloon reads as a bottle. Sheet: `/tmp/teacher_pilot.png`. The perf box fails: the full run at 4 drawings per prompt is about $33, over the $25 cap, so it waits for the user's spend decision.
+
 ### PR1 prune
 
-- [ ] Depends on: none.
-- [ ] Files: delete `image.py`, `contour.py`, `contour_eval.py`, `search.py`, `data.py`, `pilot.py`, `reward.py`, `evaluate.py` and `tests/{conftest,test_image,test_contour,test_contour_eval,test_search,test_data,test_pilot,test_reward,test_evaluate}.py`; edit `config.py` (drop `Stencil`, `Score`, `Trace`, `Frames`, `Source`, `LICENSES`, `SOURCES`, `Search`, `Eval`), `tests/test_config.py`, `pyproject.toml` and `uv.lock` (drop OpenCV). The local `test-run.py` goes too.
-- [ ] Change: only `lang.py`, `tokens.py`, `modal_app.py`, `config.Lang`, `config.Grpo`, `config.Gates`, the recipes and `tests/{test_lang,test_config,test_submission}.py` remain.
-- [ ] Result: `git grep -E "mathtrace\.(image|search|data|reward|contour)"` returns nothing.
-- [ ] Unit: suite and ruff green.
-- [ ] Live: the fish from `/tmp/mt-proto/drawings.py` renders bit-identically before and after the prune.
-- [ ] Perf: n/a, `lang.py` is untouched.
+- [x] Depends on: none.
+- [x] Files: delete `image.py`, `contour.py`, `contour_eval.py`, `search.py`, `data.py`, `pilot.py`, `reward.py`, `evaluate.py` and `tests/{conftest,test_image,test_contour,test_contour_eval,test_search,test_data,test_pilot,test_reward,test_evaluate}.py`; edit `config.py` (drop `Stencil`, `Score`, `Trace`, `Frames`, `Source`, `LICENSES`, `SOURCES`, `Search`, `Eval`), `tests/test_config.py`, `pyproject.toml` and `uv.lock` (drop OpenCV). The local `test-run.py` goes too.
+- [x] Change: only `lang.py`, `tokens.py`, `modal_app.py`, `config.Lang`, `config.Grpo`, `config.Gates`, the recipes and `tests/{test_lang,test_config,test_submission}.py` remain.
+- [x] Result: `git grep -E "mathtrace\.(image|search|data|reward|contour)"` returns nothing.
+- [x] Unit: suite and ruff green.
+- [x] Live: the fish from `/tmp/mt-proto/drawings.py` renders bit-identically before and after the prune.
+- [x] Perf: n/a, `lang.py` is untouched.
 
 ### PR2 prompts
 
-- [ ] Depends on: PR1.
-- [ ] Files: `prompts.py`, `categories.txt` (QuickDraw's 345, CC-BY 4.0), `config.py` (`Prompts`, `Lang.k_max`), `tests/test_prompts.py`, `tests/test_config.py`.
-- [ ] Change: seeded split of whole categories into train, val and test; prompt rows of the system spec (the prototype spec at `/tmp/mt-proto/base_test.py`, budget from `LANG.k_max`) plus `Draw {subject}.`; train subjects are each category plain and with a few modifiers.
-- [ ] Result: `python -m mathtrace.prompts` prints split sizes and five sample prompts.
-- [ ] Unit: splits are disjoint and cover every category; the spec's example parses with 0 invalid lines; the longest prompt fits `grpo.yaml` `max_prompt_length` (in `test_config.py`).
+- [x] Depends on: PR1.
+- [x] Files: `prompts.py`, `categories.txt` (QuickDraw's 345, CC-BY 4.0), `config.py` (`Prompts`, `Lang.k_max`), `tests/test_prompts.py`, `tests/test_config.py`.
+- [x] Change: seeded split of whole categories into train, val and test; prompt rows of the system spec (the prototype spec at `/tmp/mt-proto/base_test.py`, budget from `LANG.k_max`) plus `Draw {subject}.`; train subjects are each category plain and with a few modifiers.
+- [x] Result: `python -m mathtrace.prompts` prints split sizes and five sample prompts.
+- [x] Unit: splits are disjoint and cover every category; the spec's example parses with 0 invalid lines; the longest prompt fits `grpo.yaml` `max_prompt_length` (in `test_config.py`).
 - [ ] Live: paste the spec example's `desmos()` export into Desmos and see the smiley.
-- [ ] Perf: n/a.
+- [x] Perf: n/a.
 
 ### PR3 judge
 
-- [ ] Depends on: PR2.
-- [ ] Files: `judge.py`, `config.py` (`Judge`), `tests/test_judge.py`.
-- [ ] Change: `png(text)` renders with ink grown 1 px, as in the prototype. `score(subject, text)` asks a Nebius vision model, via the OpenAI-compatible API, for a 0 to 10 recognizability score as JSON. Any letters or digits score 0. Results are cached by hash of model, prompt and text. `reward(subject, text, finished)` is 0 when the output is cut off, over budget or has an invalid line, and score / 10 otherwise. A failed call raises; it never becomes a reward of 0.
-- [ ] Result: `python -m mathtrace.judge SHEET` scores a folder of drawings and writes a contact sheet with scores.
-- [ ] Unit: over-budget, cut-off and invalid outputs return 0 without a call; malformed judge JSON raises; the cache hits on identical input.
-- [ ] Live (user runs, about $0.05): the 21-render calibration set (six proxy-teacher drawings, twelve base samples, three words alone). Pass when every teacher drawing outscores every base sample, every word scores 0, and the user agrees with the judge on at least 16 of 20 shown renders. Pick the cheapest candidate that passes.
+- [x] Depends on: PR2.
+- [x] Files: `judge.py`, `config.py` (`Judge`), `tests/test_judge.py`.
+- [x] Change: `png(text)` renders with ink grown 1 px, as in the prototype. `score(subject, text)` asks a Nebius vision model, via the OpenAI-compatible API, for a 0 to 10 recognizability score as JSON. Any letters or digits score 0. Results are cached by hash of model, prompt and text. `reward(subject, text, finished)` is 0 when the output is cut off, over budget or has an invalid line, and score / 10 otherwise. A failed call raises; it never becomes a reward of 0.
+- [x] Result: `python -m mathtrace.judge SHEET` scores a folder of drawings and writes a contact sheet with scores.
+- [x] Unit: over-budget, cut-off and invalid outputs return 0 without a call; malformed judge JSON raises; the cache hits on identical input.
+- [x] Live (user runs, about $0.05): the 21-render calibration set (six proxy-teacher drawings, twelve base samples, three words alone). Pass when every teacher drawing outscores every base sample, every word scores 0, and the user agrees with the judge on at least 16 of 20 shown renders. Pick the cheapest candidate that passes.
 - [ ] Perf: renders judged per minute at `Judge.concurrency`; fails when 4096 renders, one GRPO round, take over 15 minutes.
 
 ### PR4 score
 
-- [ ] Depends on: PR2.
-- [ ] Files: `evaluate.py`, `config.py` (`Eval`), `tests/test_evaluate.py`, `tests/fixtures/drawings.json` (the prototype's teacher, base and word drawings).
-- [ ] Change: CLIP ViT-L/14 at a pinned revision classifies each render among the 345 categories. The metric is the mean true-label probability over test categories, with top-1, top-5, valid-line rate, lines used and guard hits reported beside it. The guard zeroes a render. Paired bootstrap CI for gains. `python -m mathtrace.evaluate --model PATH` generates with transformers and peft (no vLLM in the Halo image) and scores; `--drawings FILE` scores API outputs (teacher, frontier) with the same code.
-- [ ] Result: one JSON per model with the metric and its CI.
-- [ ] Unit: fixtures reproduce the prototype ordering (teacher mean p ≥ 0.8, base ≤ 0.05, words zeroed); the bootstrap matches a hand-computed toy set. The CLIP test is marked `clip` and skipped when torch is missing, so the pre-commit hook stays numpy-only.
-- [ ] Live: `python -m mathtrace.evaluate --drawings tests/fixtures/drawings.json` on CPU prints the prototype numbers.
+- [x] Depends on: PR2.
+- [x] Files: `evaluate.py`, `config.py` (`Eval`), `tests/test_evaluate.py`, `tests/fixtures/drawings.json` (the prototype's teacher, base and word drawings).
+- [x] Change: CLIP ViT-L/14 at a pinned revision classifies each render among the 345 categories. The metric is the mean true-label probability over test categories, with top-1, top-5, valid-line rate, lines used and guard hits reported beside it. The guard zeroes a render. Paired bootstrap CI for gains. `python -m mathtrace.evaluate --model PATH` generates with transformers and peft (no vLLM in the Halo image) and scores; `--drawings FILE` scores API outputs (teacher, frontier) with the same code.
+- [x] Result: one JSON per model with the metric and its CI.
+- [x] Unit: fixtures reproduce the prototype ordering (teacher mean p ≥ 0.8, base ≤ 0.05, words zeroed); the bootstrap matches a hand-computed toy set. The CLIP test is marked `clip` and skipped when torch is missing, so the pre-commit hook stays numpy-only.
+- [x] Live: `python -m mathtrace.evaluate --drawings tests/fixtures/drawings.json` on CPU prints the prototype numbers.
 - [ ] Perf: judged command per model on one H100; fails above 20 minutes.
 
 ### PR5 teacher (kill gate)
 
-- [ ] Depends on: PR2, PR3.
-- [ ] Files: `teacher.py`, `config.py` (`Teacher`), `tests/test_teacher.py`.
-- [ ] Change: a Nebius text model writes `Teacher.n` drawings per train prompt with the system spec. Each is rendered and judged, and the best one at or above `Teacher.keep` becomes an SFT `messages` row, length-checked with `tokens.py`.
-- [ ] Result: `sft_rows.jsonl` plus a kept-rate and cost report.
-- [ ] Unit: rows round-trip through the Qwen chat template; rejected drawings never become rows.
-- [ ] Live, the pilot (user approves about $1 to $2): 50 train prompts × 4 drawings, two teacher candidates from the Nebius list. Kill gate: at least `Gates.teacher_kept` of prompts keep a drawing, and the user agrees with the judge on 20 renders. A fail switches to the fallback (section 6).
+- [x] Depends on: PR2, PR3.
+- [x] Files: `teacher.py`, `config.py` (`Teacher`), `tests/test_teacher.py`.
+- [x] Change: a Nebius text model writes `Teacher.n` drawings per train prompt with the system spec. Each is rendered and judged, and the best one at or above `Teacher.keep` becomes an SFT `messages` row, length-checked with `tokens.py`.
+- [x] Result: `sft_rows.jsonl` plus a kept-rate and cost report.
+- [x] Unit: rows round-trip through the Qwen chat template; rejected drawings never become rows.
+- [x] Live, the pilot (user approves about $1 to $2): 50 train prompts × 4 drawings, two teacher candidates from the Nebius list. Kill gate: at least `Gates.teacher_kept` of prompts keep a drawing, and the user agrees with the judge on 20 renders. A fail switches to the fallback (section 6).
 - [ ] Perf: dollars per kept drawing; fails when the full set would exceed `Teacher.usd_cap`.
 
 ### PR6 sft
@@ -138,15 +145,8 @@ Prior art to credit: RLRF (Rodriguez et al., NeurIPS 2025) trains text-to-SVG wi
 
 | Knob | Proposed | PR |
 |---|---|---|
-| `Lang.k_max` | 64 | PR2 |
-| `Prompts` split of 345 categories | 280 train, 25 val, 40 test | PR2 |
-| `Judge.concurrency` | 16 | PR3 |
-| `Teacher.n`, `Teacher.keep` | 4, 7 of 10 | PR5 |
-| `Gates.teacher_kept` | 0.8 | PR5 |
-| `Teacher.usd_cap` | 25 | PR5 |
 | `Teacher.sft_hours` | 3 | PR6 |
 | `Grpo.round_usd` | 15 | PR7 |
-| `grpo.yaml` `max_prompt_length`, `max_completion_length`; `sft.yaml` `max_length` | 512, 2177, 3072 | PR2, PR6, PR7 |
 
 ## 5. Schedule
 
