@@ -50,10 +50,46 @@ class Judge:
 
     url: str = "https://api.tokenfactory.nebius.com/v1/chat/completions"
     model: str = "deepseek-ai/DeepSeek-V4.1-Flash-1017"  # Dec 5 calibration: Gemma scored scribbles 6, Nemotron ran out of tokens
-    max_tokens: int = 2048  # reasoning judges think before the JSON
+    max_tokens: int = 4096  # reasoning judges think before the JSON; 2048 cut 1 in ~90 pilot replies
     grow: int = 1  # px of ink growth so 1 px lines survive the judge's resize
     concurrency: int = 16
     timeout_s: float = 180.0
+
+
+@dataclass(frozen=True, slots=True)
+class Teacher:
+    """Nebius text models write SFT drawings; the judge keeps each prompt's best."""
+
+    models: tuple[str, ...] = ("deepseek-ai/DeepSeek-V4.1-Flash-1017",)  # pilot: GLM-5.3-Flash kept 0 extra prompts
+    n: int = 4  # drawings per prompt and model
+    keep: int = 7  # judge score a drawing needs to become an SFT row
+    temperature: float = 1.0
+    max_tokens: int = 8192  # reasoning plus the drawing
+    pilot: int = 25  # train prompts in the kill-gate pilot
+    usd_cap: float = 25.0  # the full teacher run stops here
+
+
+# USD per million input and output tokens, Nebius Token Factory list prices on Dec 5
+PRICES = {
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017": (0.30, 1.20),
+    "zai-org/GLM-5.3-Flash": (0.15, 0.50),
+    "google/gemma-3-27b-it": (0.10, 0.30),
+    "nvidia/Nemotron-3.5-Super-VL": (0.30, 0.90),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Eval:
+    """Judged eval: open CLIP over all categories, keyless and offline-rerunnable."""
+
+    clip: str = "openai/clip-vit-large-patch14"
+    clip_revision: str = "32bd64288804d66eefd0ccbe215aa642df71cc41"
+    batch: int = 32
+    guard: float = 0.5  # a drawing the two-way guard reads as written words above this scores 0
+    samples: int = 4  # drawings per held-out category
+    seed: int = 0
+    bootstrap: int = 10_000  # resamples over categories for the 95% CI
+    frontier_usd_cap: float = 10.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,11 +107,14 @@ class Gates:
     sft_valid_rate: float = 0.95
     sft_live_groups: float = 0.8  # share of sampled groups whose rewards differ: GRPO learns nothing otherwise
     round_min_gain: float = 0.005
+    teacher_kept: float = 0.8  # share of pilot prompts that keep a drawing: the Dec 5 kill gate
     round_patience: int = 2
 
 
 LANG = Lang()
 PROMPTS = Prompts()
 JUDGE = Judge()
+TEACHER = Teacher()
+EVAL = Eval()
 GRPO = Grpo()
 GATES = Gates()

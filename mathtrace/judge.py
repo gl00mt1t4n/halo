@@ -86,11 +86,14 @@ def _cached() -> dict[str, dict]:
     return _cache
 
 
-def score(subject: str, text: str, model: str = JUDGE.model) -> int:
-    """0 to 10, cached by model, subject and drawing. A failed call raises: it never becomes a 0."""
+def judged(subject: str, text: str, model: str = JUDGE.model) -> dict:
+    """The cached judge row (score 0 to 10, token usage) for this model, subject and drawing.
+
+    A failed call raises: it never becomes a 0. A cache hit reports the usage of the call that made it.
+    """
     key = hashlib.sha256(f"{model}\n{subject}\n{text}".encode()).hexdigest()
     if (hit := _cached().get(key)) is not None:
-        return hit["score"]
+        return hit
     url = "data:image/png;base64," + base64.b64encode(png(text)).decode()
     content = [
         {"type": "image_url", "image_url": {"url": url}},
@@ -108,7 +111,11 @@ def score(subject: str, text: str, model: str = JUDGE.model) -> int:
         with CACHE.open("a") as f:
             f.write(json.dumps(row) + "\n")
         _cached()[key] = row
-    return row["score"]
+    return row
+
+
+def score(subject: str, text: str, model: str = JUDGE.model) -> int:
+    return judged(subject, text, model)["score"]
 
 
 def scores(items: Iterable[tuple[str, str]], model: str = JUDGE.model) -> list[int]:
