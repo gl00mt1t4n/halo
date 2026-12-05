@@ -45,6 +45,18 @@ class Prompts:
 
 
 @dataclass(frozen=True, slots=True)
+class Judge:
+    """Vision judge of a rendered drawing, on Nebius Token Factory's OpenAI-compatible API (key: NEBIUS_API_KEY)."""
+
+    url: str = "https://api.tokenfactory.nebius.com/v1/chat/completions"
+    model: str = "deepseek-ai/DeepSeek-V4.1-Flash-1017"  # Dec 5 calibration: Gemma scored scribbles 6, Nemotron ran out of tokens
+    max_tokens: int = 2048  # reasoning judges think before the JSON
+    grow: int = 1  # px of ink growth so 1 px lines survive the judge's resize
+    concurrency: int = 16
+    timeout_s: float = 180.0
+
+
+@dataclass(frozen=True, slots=True)
 class Grpo:
     rounds: int = 4
     prompts_per_round: int = 512  # fresh stills every round, one random k each
@@ -64,5 +76,6 @@ class Gates:
 
 LANG = Lang()
 PROMPTS = Prompts()
+JUDGE = Judge()
 GRPO = Grpo()
 GATES = Gates()
