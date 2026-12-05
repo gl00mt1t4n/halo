@@ -1,4 +1,4 @@
-# MathTrace SFT: Qwen3-4B LoRA on synthetic (traced outlines -> shape program) pairs.
+# MathTrace SFT: Qwen3-4B LoRA on judge-filtered teacher drawings (prompts.messages -> grammar lines).
 # Keys from examples/sft/qwen3/qwen3-4b-ultrachat-lora.yaml; changed: data, max_length, batch shape, logging.
 # Halo drops (does not truncate) rows longer than max_length; tests/test_config.py pins it above the longest row.
 model_name_or_path: Qwen/Qwen3-4B-Instruct-2507
@@ -26,7 +26,7 @@ learning_rate: 1.0e-04
 lr_scheduler_type: cosine
 warmup_steps: 32
 
-max_length: 12288
+max_length: 3072
 packing: true
 
 output_dir: /vol/mathtrace/sft

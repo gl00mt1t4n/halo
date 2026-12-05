@@ -18,8 +18,8 @@ drop_degenerate_groups: true
 kl_beta: 0.0  # 0.05 if positive/pg_objective_mean falls (Halo's offline GRPO guide)
 initial_min_log_prob: -0.5
 use_chunked_grpo_logprobs: true
-max_prompt_length: 3584
-max_completion_length: 8704  # a completion cut here trains without its stop token
+max_prompt_length: 512
+max_completion_length: 2177  # LANG.max_new_tokens(LANG.k_max); a completion cut here trains without its stop token
 
 per_device_train_batch_size: 1  # one row is one group of completions
 gradient_accumulation_steps: 4

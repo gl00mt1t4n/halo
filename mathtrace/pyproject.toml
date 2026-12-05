@@ -11,6 +11,7 @@ dev = [
     "pytest",
     "pyyaml",
     "ruff",
+    "tokenizers==0.23.1",
 ]
 
 [tool.uv]

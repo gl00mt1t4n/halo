@@ -9,6 +9,8 @@ SAMPLE_IMAGE = f"public.ecr.aws/whitecircle/halo:vllm-0.32.0-{HALO_VERSION}"
 GPU = "H100"
 USD_CAP = 150.0  # total Modal spend before asking the user
 DATA = Path(__file__).parents[1] / "data" / "mathtrace"  # gitignored
+QWEN = Path.home() / ".cache/huggingface/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots"
+QWEN_SNAPSHOT = QWEN / "cdbee75f17c01a7cc42f958dc650907174af0554"  # tokenizer for offline length checks
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,7 +21,7 @@ class Lang:
     curve_points: tuple[int, int] = (2, 4)  # a curve is the polynomial through these many points: up to a cubic
     density: int = 2  # render samples per px of a curve's L1 length; about 1% of the pixels it grazes stay blank
     probe: int = 64  # points of the coarse polyline that estimates a curve's length
-    k_max: int = 128
+    k_max: int = 64  # drawings of one subject took 12 to 25 lines in the Dec 4 prototype
 
     @property
     def max_line_tokens(self) -> int:
@@ -30,6 +32,16 @@ class Lang:
     def max_new_tokens(self, k: int) -> int:
         """Generation cap for budget k: the longest valid program plus its stop token."""
         return k * self.max_line_tokens + 1
+
+
+@dataclass(frozen=True, slots=True)
+class Prompts:
+    """Subjects are QuickDraw's 345 categories (categories.txt), split by whole category."""
+
+    seed: int = 0
+    val: int = 25  # categories for gates
+    test: int = 40  # categories for final numbers only
+    styles: tuple[str, ...] = ("{}", "{}, simple", "{}, detailed", "{}, cartoon style")  # train only; val/test plain
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,5 +63,6 @@ class Gates:
 
 
 LANG = Lang()
+PROMPTS = Prompts()
 GRPO = Grpo()
 GATES = Gates()
