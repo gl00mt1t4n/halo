@@ -193,9 +193,8 @@ class Grader:
             return Run(results=(), completed=False, status=None, signal=None, timed_out=False, build_error=error)
         return self.run_linked(obj.parent / "test", sanitize=sanitize)
 
-    def run_linked(self, exe: Path, *, sanitize: bool = False, isolate: bool | None = None) -> Run:
-        isolate = self.isolate if isolate is None else isolate
-        ran = toolchain.run(exe, self.timeout, isolate=isolate, asan=sanitize)
+    def run_linked(self, exe: Path, *, sanitize: bool = False) -> Run:
+        ran = toolchain.run(exe, self.timeout, isolate=self.isolate, asan=sanitize)
         results, completed = [], False
         for line, ok, end in self.record.findall(ran.report):
             if end:

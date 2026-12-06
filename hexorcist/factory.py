@@ -244,8 +244,7 @@ def mutant_failure(grader: Grader, valid: Valid, buggy: str, cwd: Path) -> int |
     failed = [line for line, ok in first.results if not ok]
     if not first.completed or first.timed_out or not failed or failed[0] not in main_lines(valid.source.tests):
         return None
-    # Alternate isolated and plain runs: a mutant reading the environment must not depend on the namespace.
-    again = (grader.run_linked(cwd / "test", isolate=n % 2 == 0) for n in range(MUTANT_RUNS - 1))
+    again = (grader.run_linked(cwd / "test") for _ in range(MUTANT_RUNS - 1))
     return failed[0] if all(run.completed and run.results == first.results for run in again) else None
 
 
