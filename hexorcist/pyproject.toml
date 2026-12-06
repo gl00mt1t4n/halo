@@ -3,10 +3,18 @@ name = "hexorcist"
 version = "0.1.0"
 description = "Hexorcist, the binary surgeon: a local model that decompiles x86-64 assembly to C and patches bugs in assembly, post-trained with Halo"
 requires-python = "==3.12.*"
-dependencies = []
+dependencies = [
+    "pyarrow>=26.0.1",
+]
 
 [dependency-groups]
-dev = ["pytest", "pyyaml", "ruff"]
+dev = [
+    "mypy>=2.4.1",
+    "pytest",
+    "pyyaml",
+    "ruff",
+    "types-pyyaml>=6.0.12.20261206",
+]
 
 [tool.uv]
 package = false
@@ -20,10 +28,37 @@ addopts = "--strict-markers -ra"
 extend = "../pyproject.toml"
 
 [tool.ruff.lint]
-extend-select = ["ANN", "PERF"]
+select = ["ALL", "PLC0415"]
+ignore = [
+    "COM812",                  # the formatter owns trailing commas
+    "D1",                      # docstrings are not mandatory
+    "D203", "D213",            # pick D211 + D212
+    "EM101", "EM102", "TRY003", # inline exception messages
+    "S603", "S607",            # argv-list toolchain calls from PATH are the point
+    "S311",                    # seeded sampling, not cryptography
+    "TC001", "TC002", "TC003", # no TYPE_CHECKING blocks
+    "E501",                    # the formatter owns line length
+    "CPY001",                  # no per-file copyright headers; the repo license covers them
+]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["ANN"]
+"tests/**" = ["ANN", "S101", "PLR2004", "INP001", "D"]
+"!{factory,grader}.py" = ["T201"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["hexorcist"]
+
+[tool.mypy]
+strict = true
+warn_unreachable = true
+explicit_package_bases = true
+mypy_path = ".."
+
+[[tool.mypy.overrides]]
+module = "pyarrow.*"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "tests.*"
+disallow_untyped_defs = false
+disallow_incomplete_defs = false

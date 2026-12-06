@@ -3,6 +3,7 @@
 import re
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -52,7 +53,7 @@ def test_private_files_stay_untracked():
 
 def test_manifest_keeps_the_template_shape():
     # An unknown key, a quoted number or a wrong type makes the judges' reader reject the whole file.
-    def check(ours: dict, template: dict, where: str) -> None:
+    def check(ours: dict[str, Any], template: dict[str, Any], where: str) -> None:
         for key, value in ours.items():
             assert key in template, f"{where}{key}: not in the template"
             ref = template[key]
