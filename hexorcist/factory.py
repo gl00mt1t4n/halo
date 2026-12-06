@@ -21,7 +21,17 @@ import pyarrow as pa
 
 from hexorcist import toolchain
 from hexorcist.asm import Mutation, clean, mutate, mutations
-from hexorcist.grader import STUB, Grader, HarnessError, Run, candidate_c
+from hexorcist.grader import (
+    STUB,
+    UNTOUCHED_ANSWER,
+    Grader,
+    HarnessError,
+    Outcome,
+    Run,
+    candidate_c,
+    grade_many,
+    untouched_feedback,
+)
 from hexorcist.tasks import Opt, Record, Secret, Source, Split, Task, write_jsonl
 
 DATASET = "LLM4Binary/decompile-eval"
@@ -45,8 +55,11 @@ COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
 TOKEN = re.compile(r"\w+|[^\w\s]")
 SIGNATURE = re.compile(r"^/\* answer\.c:\d+:NF \*/ (.*\bfunc0 \(.*?\);)", re.MULTILINE)
 MAIN = re.compile(r"\bmain\s*\(")
-# Garbage reads make some mutants flip between runs (ASLR); a mutant must repeat its results this many times.
-MUTANT_RUNS = 4
+# Out-of-bounds and garbage reads make some mutants flip between runs with ASLR, often near 50%; a mutant must
+# repeat its results this many times. Only candidates reach the repeats, so they cost runs, not builds.
+MUTANT_RUNS = 16
+# The final pass grades each patch task's untouched answer this many times, isolated, as grading will.
+UNTOUCHED_RUNS = 2
 # References finish in milliseconds; mutants that loop forever would each burn the grading limit.
 TIMEOUT = 0.1
 
@@ -231,7 +244,8 @@ def mutant_failure(grader: Grader, valid: Valid, buggy: str, cwd: Path) -> int |
     failed = [line for line, ok in first.results if not ok]
     if not first.completed or first.timed_out or not failed or failed[0] not in main_lines(valid.source.tests):
         return None
-    again = (grader.run_linked(cwd / "test") for _ in range(MUTANT_RUNS - 1))
+    # Alternate isolated and plain runs: a mutant reading the environment must not depend on the namespace.
+    again = (grader.run_linked(cwd / "test", isolate=n % 2 == 0) for n in range(MUTANT_RUNS - 1))
     return failed[0] if all(run.completed and run.results == first.results for run in again) else None
 
 
@@ -272,6 +286,19 @@ def process(grader: Grader, source: Source, plan: Plan) -> list[Record] | str:
         except Rejected as reason:
             return str(reason)
         return records_for(grader, valid, plan, Path(tmp))
+
+
+def unstable(records: list[Record], workers: int) -> set[str]:
+    """Patch task ids whose untouched answer does not fail exactly as recorded, every time, under isolated grading."""
+    patches = [(r, untouched_feedback(r.task.failure)) for r in records if r.task.failure is not None]
+    probes = [item for item in patches for _ in range(UNTOUCHED_RUNS)]
+    with Grader() as grader:
+        verdicts = grade_many(grader, ((r, UNTOUCHED_ANSWER) for r, _ in probes), workers)
+    return {
+        r.task.id
+        for (r, feedback), v in zip(probes, verdicts, strict=True)
+        if v.outcome is not Outcome.FAILED or v.feedback != feedback
+    }
 
 
 def _function_key(function: str) -> str:
@@ -317,12 +344,15 @@ def build(  # noqa: PLR0913 - the build's settings, passed through
     rejected = Counter(r for r in results if isinstance(r, str))
     rejected["duplicate function"] += duplicates
     records = sorted((r for rs in results if not isinstance(rs, str) for r in rs), key=lambda r: r.task.id)
+    flaky = unstable(records, workers)
+    records = [r for r in records if r.task.id not in flaky]
     manifest = {
         "loaded": len(loaded),
         "isolate": grader.isolate,
         "kept": sum(not isinstance(r, str) for r in results),
         "rejected": dict(sorted((k, v) for k, v in rejected.items() if v)),
         "contamination_drops": drops,
+        "unstable_patches": len(flaky),
         "counts": dict(sorted(Counter(f"{r.task.split}/{r.task.kind}" for r in records).items())),
         "rejected_ids": sorted(s.id for s, r in zip(kept_sources, results, strict=True) if isinstance(r, str)),
     }

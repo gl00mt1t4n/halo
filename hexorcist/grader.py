@@ -193,8 +193,9 @@ class Grader:
             return Run(results=(), completed=False, status=None, signal=None, timed_out=False, build_error=error)
         return self.run_linked(obj.parent / "test", sanitize=sanitize)
 
-    def run_linked(self, exe: Path, *, sanitize: bool = False) -> Run:
-        ran = toolchain.run(exe, self.timeout, isolate=self.isolate, asan=sanitize)
+    def run_linked(self, exe: Path, *, sanitize: bool = False, isolate: bool | None = None) -> Run:
+        isolate = self.isolate if isolate is None else isolate
+        ran = toolchain.run(exe, self.timeout, isolate=isolate, asan=sanitize)
         results, completed = [], False
         for line, ok, end in self.record.findall(ran.report):
             if end:
@@ -296,6 +297,11 @@ def hanging_answer(record: Record) -> str:
     return f"```diff\n@@ {start}\n+.Lhx_hang:\n+\tjmp\t.Lhx_hang\n```\n"
 
 
+def untouched_feedback(failure: str) -> str:
+    """Return the feedback the untouched answer to a patch task with this `failure` excerpt must get."""
+    return "This check fails:\n" + failure.splitlines()[-1].strip()
+
+
 def _selfcheck_items(records: list[Record], hang: int) -> list[tuple[Record, str, Outcome, str | None]]:
     """(record, answer, expected outcome, expected feedback or None) for every probe of a self-check."""
     items: list[tuple[Record, str, Outcome, str | None]] = []
@@ -304,8 +310,7 @@ def _selfcheck_items(records: list[Record], hang: int) -> list[tuple[Record, str
         if record.task.failure is None:
             items.append((record, WRONG_ANSWER, Outcome.FAILED, None))
         else:
-            visible = record.task.failure.splitlines()[-1].strip()
-            items.append((record, UNTOUCHED_ANSWER, Outcome.FAILED, "This check fails:\n" + visible))
+            items.append((record, UNTOUCHED_ANSWER, Outcome.FAILED, untouched_feedback(record.task.failure)))
         if i < hang:
             items.append((record, hanging_answer(record), Outcome.TIMED_OUT, None))
     return items
@@ -338,7 +343,8 @@ def _baseline(record: Record, cwd: Path) -> None:
         (cwd / "all.c").write_text(source.prelude + source.function + source.tests)
         toolchain.tool(["gcc", f"-{record.task.opt}", *toolchain.FLAGS, "-pie", "all.c", "-o", "all", "-lm"], cwd)
     else:
-        toolchain.assemble(cwd, "listing", record.task.asm)
+        # The reference, not the buggy listing: some mutants hang, and the baseline must time passing work.
+        toolchain.assemble(cwd, "listing", record.secret.reference)
         (cwd / "tests.c").write_text(f"{source.prelude}{record.secret.signature}\n{source.tests}")
         toolchain.tool(["gcc", "-O0", *toolchain.FLAGS, "-pie", "tests.c", "listing.o", "-o", "all", "-lm"], cwd)
     toolchain.run(cwd / "all", RUN_TIMEOUT, isolate=True)
