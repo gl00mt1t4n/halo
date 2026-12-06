@@ -2,11 +2,12 @@
 
 Ship one local model that turns x86-64 disassembly into C that passes the original tests and repairs benign logic bugs with small assembly edits. Post-train it with Halo 1.3.0. Grade both tasks with gcc and tests in the public Halo image. The evaluator needs no API keys or extra installs.
 
-Land PR1 through PR8 in order on `work`, the private working branch. PR1 can start from the current `work`. Each later PR starts after its predecessor passes. The Files box in each PR limits its scope. Review the eval command in PR2 and the demo in PR7 before merging them. Get separate approval for API or GPU costs and for anything published in PR8.
+Land PR0 through PR8 in order on `work`, the private working branch. PR1 starts only after the entry checks in PR0 pass. Each later PR starts after its predecessor passes. The Files box in each implementation PR limits its scope. Review the eval command in PR2 and the demo in PR7 before merging them. Get separate approval for API or GPU costs and for anything published in PR8.
 
 ```mermaid
 flowchart LR
-    P1[PR1 Grader and data] --> P2[PR2 Base comparison]
+    P0[PR0 Competition entry] --> P1[PR1 Grader and data]
+    P1 --> P2[PR2 Base comparison]
     P2 --> P3[PR3 Teacher data]
     P3 --> P4[PR4 SFT]
     P4 --> P5[PR5 RL rounds]
@@ -31,11 +32,18 @@ Use disassembly text as input. Decompile answers contain C. For patching, give t
 
 Use the mean of the two task pass rates as the headline score. Report each task separately, including invalid and empty outputs in the denominator. Under the same decoding budget, record first-attempt success, success with at most one retry, feedback calls, and generated tokens. Count changed instruction lines and tokens on passing patches. Favor smaller patches only after correctness. Do not grade program speed.
 
-For each performance gate, measure the named comparison first on the same fixed inputs and environment. Record the run count and spread. The thresholds are acceptance limits, not results. A phase is done when its unit, live, and performance checks pass and you keep the evidence.
+For each performance gate, measure the named comparison first on the same fixed inputs and environment. Record the run count and spread. The thresholds are acceptance limits, not results. An implementation PR is done when its unit, live, and performance checks pass and you keep the evidence.
+
+## PR0 Confirm competition entry
+
+- Verify that `work` descends from the recorded Halo `competition` base. Check that `origin` is private, its collaborators match the accepted team, and `public` is a direct fork of `whitecircle/halo`.
+- Confirm App access to both repositories with the participant. Record their acknowledgment in `competition/SUBMISSION.md`.
+- Record the intended `ft-hf` entry and `Qwen/Qwen3-4B-Instruct-2507` in `competition/submission.yaml` and `competition/SUBMISSION.md`. Verify that the fields agree and `final_review` stays false.
+- Push the entry commit only to private `origin/work`. Clear PR0 before starting PR1.
 
 ## PR1 Build the grader and data factory
 
-- [ ] Depends on the existing `hexorcist/` scaffold.
+- [ ] Depends on the completed PR0 entry checks and the existing `hexorcist/` scaffold.
 - [ ] Files. `hexorcist/tasks.py`, `hexorcist/grader.py`, and their tests and fixtures under `hexorcist/tests/`.
 - [ ] Build a seeded generator for small C functions compiled at `-O0`, `-O1`, and `-O2`. Retain a patch task only if the original passes and the mutation fails a visible test. Split train, development, and release by source family before generating compiler variants or mutations. Record provenance and license for each source. Reject functions whose test results change across build settings.
 - [ ] Result. A task bundle identifies the task type, disassembly, and any visible failure. Private grader inputs hold the build metadata and extra tests. Run model-generated code with an isolated, bounded runner that has no credentials or network access.
@@ -43,12 +51,12 @@ For each performance gate, measure the named comparison first on the same fixed 
 - [ ] Live. In the public image, grade a known-good C answer, a known-good repair, and a wrong answer that passes the visible assertion. Both good answers must pass the extra tests. The wrong answer must fail. A hanging answer must time out without blocking the next task.
 - [ ] Performance. Time the same compile and test work directly with gcc before adding the grader. On a fixed fixture batch, fail if the grader's 95th-percentile latency exceeds twice that baseline.
 
-## PR2 Measure base models and choose one track
+## PR2 Measure the base models
 
 - [ ] Depends on a grader and split manifest that pass PR1.
 - [ ] Files. `hexorcist/eval.py` and `hexorcist/tests/test_eval.py`.
-- [ ] Build one eval entry point for the base model and the eventual checkpoint. Compare `gpt-oss-20b` and a smaller Halo-supported Qwen coder on the same development cases. Use each model's native chat template. For empty replies, separate token exhaustion, formatting errors, and provider failures using the response metadata and a second inference path. Measure an open LLM4Decompile baseline on its supported decompile cases. Keep the Sonnet pilot as a separate reference.
-- [ ] Result. Pick the best two-task development score among eligible bases that run reliably and fit the local target. Pin the model revision, decoding budget, and track. Enter `ft-gpt-oss` only if the empty-output check passes, or `ft-hf` for the Qwen coder. Ask before dropping a task if neither base is viable on both.
+- [ ] Build one eval entry point for the base model and the eventual checkpoint. Compare the PR0 Qwen base with `gpt-oss-20b` on the same development cases. Use each model's native chat template. For empty replies, separate token exhaustion, formatting errors, and provider failures using the response metadata and a second inference path. Measure an open LLM4Decompile baseline on its supported decompile cases. Keep the Sonnet pilot as a separate reference.
+- [ ] Result. Confirm the recorded entry or propose a change based on the two-task development scores, inference reliability, and local fit. Record any approved model or track change in both submission files before training. Pin the model revision and decoding budget. Ask before dropping a task if neither base is viable on both.
 - [ ] Unit. Empty and truncated outputs stay in the count. A missing answer cannot inherit a previous answer's score.
 - [ ] Live. On a small development slice, run the same command with public model weights in the Halo image. Both tasks must produce scores with no keys. Review the command and score output before merge.
 - [ ] Performance. Record peak memory with each base's reference runner before using the eval command. Repeat on the same local target. Fail if the new path swaps or exceeds available memory.
