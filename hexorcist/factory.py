@@ -47,6 +47,8 @@ SIGNATURE = re.compile(r"^/\* answer\.c:\d+:NF \*/ (.*\bfunc0 \(.*?\);)", re.MUL
 MAIN = re.compile(r"\bmain\s*\(")
 # Garbage reads make some mutants flip between runs (ASLR); a mutant must repeat its results this many times.
 MUTANT_RUNS = 8
+# References finish in milliseconds; mutants that loop forever would each burn the grading limit.
+TIMEOUT = 0.5
 
 
 @dataclass(frozen=True, slots=True)
@@ -293,14 +295,14 @@ class Built:
     manifest: dict[str, Any]
 
 
-def build(loaded: list[Source], seed: int, patches: int, workers: int) -> Built:
+def build(loaded: list[Source], seed: int, patches: int, workers: int, timeout: float = TIMEOUT) -> Built:
     unique, duplicates = dedupe(loaded)
     splits = {s.id: split_of(seed, s.id) for s in unique}
     train = [s for s in unique if splits[s.id] == "train"]
     drops = contamination(train, [s for s in unique if splits[s.id] != "train"])
     dropped = {d["id"] for d in drops}
     kept_sources = [s for s in unique if s.id not in dropped]
-    with Grader() as grader, ThreadPoolExecutor(workers) as pool:
+    with Grader(timeout) as grader, ThreadPoolExecutor(workers) as pool:
         results = list(pool.map(lambda s: process(grader, s, Plan(seed, patches, splits[s.id])), kept_sources))
     rejected = Counter(r for r in results if isinstance(r, str))
     rejected["duplicate function"] += duplicates
@@ -350,12 +352,19 @@ def main(argv: list[str] | None = None) -> int:
     make.add_argument("--patches", type=int, default=3)
     make.add_argument("--limit", type=int, help="first N sources per dataset")
     make.add_argument("--datasets", nargs="+", choices=sorted(FRACTIONS), default=sorted(FRACTIONS))
+    make.add_argument("--timeout", type=float, default=TIMEOUT, help="run limit for references and mutants (s)")
     make.add_argument("--workers", type=int, default=os.cpu_count() or 1)
     args = parser.parse_args(argv)
     started = time.perf_counter()
     loaded = [s for name in args.datasets for s in load(name, RAW)[: args.limit]]
-    built = build(loaded, args.seed, args.patches, args.workers)
-    settings = {"seed": args.seed, "patches": args.patches, "limit": args.limit, "datasets": args.datasets}
+    built = build(loaded, args.seed, args.patches, args.workers, args.timeout)
+    settings = {
+        "seed": args.seed,
+        "patches": args.patches,
+        "timeout": args.timeout,
+        "limit": args.limit,
+        "datasets": args.datasets,
+    }
     write(args.out, built, settings)
     summary = {k: v for k, v in built.manifest.items() if k not in {"rejected_ids", "contamination_drops"}}
     print(json.dumps(summary | {"contamination_drops": len(built.manifest["contamination_drops"])}, indent=2))
