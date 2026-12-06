@@ -43,7 +43,7 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["ANN", "S101", "PLR2004", "INP001", "D"]
-"!{factory,grader}.py" = ["T201"]
+"{factory,grader}.py" = ["T201"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["hexorcist"]
@@ -51,7 +51,6 @@ known-first-party = ["hexorcist"]
 [tool.mypy]
 strict = true
 warn_unreachable = true
-explicit_package_bases = true
 mypy_path = ".."
 
 [[tool.mypy.overrides]]
@@ -59,6 +58,6 @@ module = "pyarrow.*"
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = "tests.*"
+module = "hexorcist.tests.*"
 disallow_untyped_defs = false
 disallow_incomplete_defs = false
