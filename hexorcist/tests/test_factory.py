@@ -46,6 +46,13 @@ def test_every_task_of_a_source_shares_its_split(built):
     assert built.manifest["kept"] == 2
 
 
+def test_splits_build_only_the_listed_splits(built):
+    only = factory.build(fixture_sources(), seed=0, patches=1, workers=8, splits=("release",))
+    assert {r.task.split for r in only.records} == {"release"}
+    assert only.records == [r for r in built.records if r.task.split == "release"]
+    assert only.manifest["kept"] == 1
+
+
 def test_contamination_guard_drops_near_duplicates():
     def src(sid: str, function: str) -> Source:
         return Source(sid, "inline", "CC0-1.0", "", function, "")

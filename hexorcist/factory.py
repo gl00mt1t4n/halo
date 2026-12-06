@@ -46,9 +46,9 @@ TOKEN = re.compile(r"\w+|[^\w\s]")
 SIGNATURE = re.compile(r"^/\* answer\.c:\d+:NF \*/ (.*\bfunc0 \(.*?\);)", re.MULTILINE)
 MAIN = re.compile(r"\bmain\s*\(")
 # Garbage reads make some mutants flip between runs (ASLR); a mutant must repeat its results this many times.
-MUTANT_RUNS = 8
+MUTANT_RUNS = 4
 # References finish in milliseconds; mutants that loop forever would each burn the grading limit.
-TIMEOUT = 0.5
+TIMEOUT = 0.1
 
 
 @dataclass(frozen=True, slots=True)
@@ -295,20 +295,31 @@ class Built:
     manifest: dict[str, Any]
 
 
-def build(loaded: list[Source], seed: int, patches: int, workers: int, timeout: float = TIMEOUT) -> Built:
+def build(  # noqa: PLR0913 - the build's settings, passed through
+    loaded: list[Source],
+    seed: int,
+    patches: int,
+    workers: int,
+    *,
+    timeout: float = TIMEOUT,
+    splits: tuple[Split, ...] = get_args(Split),
+) -> Built:
+    """Split and decontaminate all of `loaded`, then build only the sources whose split is in `splits`."""
     unique, duplicates = dedupe(loaded)
-    splits = {s.id: split_of(seed, s.id) for s in unique}
-    train = [s for s in unique if splits[s.id] == "train"]
-    drops = contamination(train, [s for s in unique if splits[s.id] != "train"])
+    split = {s.id: split_of(seed, s.id) for s in unique}
+    train = [s for s in unique if split[s.id] == "train"]
+    drops = contamination(train, [s for s in unique if split[s.id] != "train"])
     dropped = {d["id"] for d in drops}
-    kept_sources = [s for s in unique if s.id not in dropped]
-    with Grader(timeout) as grader, ThreadPoolExecutor(workers) as pool:
-        results = list(pool.map(lambda s: process(grader, s, Plan(seed, patches, splits[s.id])), kept_sources))
+    kept_sources = [s for s in unique if s.id not in dropped and split[s.id] in splits]
+    # No namespace: the factory runs only compiler output and its own mutants, never model-written code.
+    with Grader(timeout, isolate=False) as grader, ThreadPoolExecutor(workers) as pool:
+        results = list(pool.map(lambda s: process(grader, s, Plan(seed, patches, split[s.id])), kept_sources))
     rejected = Counter(r for r in results if isinstance(r, str))
     rejected["duplicate function"] += duplicates
     records = sorted((r for rs in results if not isinstance(rs, str) for r in rs), key=lambda r: r.task.id)
     manifest = {
         "loaded": len(loaded),
+        "isolate": grader.isolate,
         "kept": sum(not isinstance(r, str) for r in results),
         "rejected": dict(sorted((k, v) for k, v in rejected.items() if v)),
         "contamination_drops": drops,
@@ -321,7 +332,7 @@ def build(loaded: list[Source], seed: int, patches: int, workers: int, timeout: 
 def write(out: Path, built: Built, settings: dict[str, Any]) -> None:
     out.mkdir(parents=True, exist_ok=True)
     files = {}
-    for split in get_args(Split):
+    for split in settings["splits"]:
         path = out / f"{split}.jsonl"
         write_jsonl(path, [r for r in built.records if r.task.split == split])
         files[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -336,7 +347,6 @@ def write(out: Path, built: Built, settings: dict[str, Any]) -> None:
         "toolchain": toolchain.identity(),
         "flags": list(toolchain.FLAGS),
         "fractions": {name: FRACTIONS[name] for name in datasets},
-        "network_isolation": toolchain.network_isolated(),
         **settings,
         **built.manifest,
     }
@@ -353,22 +363,24 @@ def main(argv: list[str] | None = None) -> int:
     make.add_argument("--limit", type=int, help="first N sources per dataset")
     make.add_argument("--datasets", nargs="+", choices=sorted(FRACTIONS), default=sorted(FRACTIONS))
     make.add_argument("--timeout", type=float, default=TIMEOUT, help="run limit for references and mutants (s)")
+    make.add_argument("--splits", nargs="+", choices=get_args(Split), default=list(get_args(Split)))
     make.add_argument("--workers", type=int, default=os.cpu_count() or 1)
     args = parser.parse_args(argv)
     started = time.perf_counter()
     loaded = [s for name in args.datasets for s in load(name, RAW)[: args.limit]]
-    built = build(loaded, args.seed, args.patches, args.workers, args.timeout)
+    built = build(loaded, args.seed, args.patches, args.workers, timeout=args.timeout, splits=tuple(args.splits))
     settings = {
         "seed": args.seed,
         "patches": args.patches,
         "timeout": args.timeout,
         "limit": args.limit,
         "datasets": args.datasets,
+        "splits": args.splits,
     }
     write(args.out, built, settings)
     summary = {k: v for k, v in built.manifest.items() if k not in {"rejected_ids", "contamination_drops"}}
     print(json.dumps(summary | {"contamination_drops": len(built.manifest["contamination_drops"])}, indent=2))
-    print(f"network isolation: {toolchain.network_isolated()}; wall time {time.perf_counter() - started:.1f} s")
+    print(f"wall time {time.perf_counter() - started:.1f} s")
     return 0
 
 

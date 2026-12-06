@@ -1,7 +1,7 @@
 """Pinned gcc/binutils calls and the sandbox that runs compiled tests."""
 
 import os
-import resource
+import select
 import signal
 import subprocess
 import tempfile
@@ -42,19 +42,21 @@ class Exec:
     report: str
 
 
-def _limit_tool(timeout: float) -> None:
-    cpu = int(timeout) + 1  # per process, so it bounds cc1 and as, not just the driver
-    resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
-    resource.setrlimit(resource.RLIMIT_AS, (4 * GIB, 4 * GIB))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (256 << 20, 256 << 20))
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+# Python's preexec_fn would fork the whole interpreter under the GIL: ~4 ms a spawn that serializes every
+# worker thread, against ~0.3 ms for an exec'd util-linux `prlimit`.
+def _limits(cpu: float, fsize: int, address_space: int | None = None, *, fork: bool = True) -> list[str]:
+    limits = [f"--cpu={int(cpu) + 1}", f"--fsize={fsize}", "--core=0"]
+    limits += [] if address_space is None else [f"--as={address_space}"]
+    limits += [] if fork else ["--nproc=0"]
+    return ["prlimit", *limits, "--"]
 
 
 def tool(argv: list[str], cwd: Path, timeout: float = TOOL_TIMEOUT) -> Tool:
     env = {"PATH": os.environ["PATH"], "LC_ALL": "C", "TMPDIR": str(cwd)}
     # Own session: on timeout the whole group dies, so cc1 or as cannot keep the pipes open.
     with subprocess.Popen(
-        argv,
+        # CPU limits apply per process, so they bound cc1 and as, not just the driver.
+        [*_limits(timeout, 256 << 20, 4 * GIB), *argv],
         cwd=cwd,
         env=env,
         stdin=subprocess.DEVNULL,
@@ -63,7 +65,6 @@ def tool(argv: list[str], cwd: Path, timeout: float = TOOL_TIMEOUT) -> Tool:
         text=True,
         errors="replace",
         start_new_session=True,
-        preexec_fn=lambda: _limit_tool(timeout),  # noqa: PLW1509 - see run()
     ) as proc:
         try:
             out, err = proc.communicate(timeout=timeout)
@@ -108,35 +109,25 @@ def link(cwd: Path, objs: list[str], out: str, extra: tuple[str, ...] = ()) -> T
     return tool(["gcc", "-pie", *extra, *objs, "-o", out, "-lm"], cwd)
 
 
-def _isolate(timeout: float, address_space: int | None, *, unshare: bool) -> None:
-    cpu = int(timeout) + 1
-    resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
-    if address_space is not None:
-        resource.setrlimit(resource.RLIMIT_AS, (address_space, address_space))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (1 << 20, 1 << 20))
-    resource.setrlimit(resource.RLIMIT_NPROC, (0, 0))
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    if unshare:
-        os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNET)
-
-
-def _unshare() -> None:
-    os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNET)
+UNSHARE = ("unshare", "--user", "--net", "--")
 
 
 @cache
 def network_isolated() -> bool:
     """Whether binaries run without network: the host allows an unprivileged user+net namespace."""
     try:
-        subprocess.run(["true"], preexec_fn=_unshare, check=True)
-    except (subprocess.SubprocessError, OSError):
+        return subprocess.run([*UNSHARE, "true"], check=False, capture_output=True).returncode == 0
+    except OSError:
         return False
-    return True
 
 
-def run(exe: Path, timeout: float, *, asan: bool = False) -> Exec:
-    """Run `exe` from a fresh empty directory with no input, no stderr, and stdout captured to a report."""
-    unshare = network_isolated()
+def run(exe: Path, timeout: float, *, isolate: bool, asan: bool = False) -> Exec:
+    """Run `exe` from a fresh empty directory with no input, no stderr, and stdout captured to a report.
+
+    `isolate` adds a user+net namespace when the host allows one: needed for untrusted code, but it costs ~13 ms a run.
+    """
+    sandbox = _limits(timeout, 1 << 20, None if asan else GIB, fork=False)
+    sandbox += list(UNSHARE) if isolate and network_isolated() else []
     env = {"PATH": os.environ["PATH"], "LC_ALL": "C"}
     if asan:
         env["ASAN_OPTIONS"] = "detect_leaks=0"
@@ -146,24 +137,25 @@ def run(exe: Path, timeout: float, *, asan: bool = False) -> Exec:
         report = Path(tmp, "report")
         with report.open("wb") as out:
             proc = subprocess.Popen(
-                [str(exe)],
+                [*sandbox, str(exe)],
                 cwd=cwd,
                 env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=out,
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,
-                # The hook only makes async-signal-tolerant syscalls (setrlimit, unshare) and takes no Python locks,
-                # so it stays safe to fork from the grading thread pool.
-                preexec_fn=lambda: _isolate(timeout, None if asan else GIB, unshare=unshare),  # noqa: PLW1509
             )
+            # Popen.wait(timeout) sleep-polls (up to 50 ms a nap on 3.12); a pidfd wakes the moment the child exits.
+            pidfd = os.pidfd_open(proc.pid)
             try:
-                code = proc.wait(timeout)
-                timed_out = False
-            except subprocess.TimeoutExpired:
+                waiter = select.poll()
+                waiter.register(pidfd, select.POLLIN)
+                timed_out = not waiter.poll(timeout * 1000)
+            finally:
+                os.close(pidfd)
+            if timed_out:
                 os.killpg(proc.pid, signal.SIGKILL)
-                code = proc.wait()
-                timed_out = True
+            code = proc.wait()
         text = report.read_bytes().decode(errors="replace")
     if code < 0:
         return Exec(status=None, signal=-code, timed_out=timed_out, report=text)
