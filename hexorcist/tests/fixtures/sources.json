@@ -1,0 +1,18 @@
+[
+ {
+  "index": 824,
+  "language": "c",
+  "func_dep": "#include <stdio.h>\n",
+  "func": "void func0(int *l, int size) {\n    for (int i = 0; i < size; i++)\n        l[i] += 1;\n}",
+  "test": "#include <stdio.h>\n#include <assert.h>\n\nint issame(int *a, int size_a, int *b, int size_b) {\n    if (size_a != size_b) return 0;\n    for (int i = 0; i < size_a; i++) {\n        if (a[i] != b[i]) return 0;\n    }\n    return 1;\n}\n\nint main() {\n    int list1[] = {};\n    int result1[] = {};\n    func0(list1, 0);\n    assert(issame(list1, 0, result1, 0));\n\n    int list2[] = {3, 2, 1};\n    int result2[] = {4, 3, 2};\n    func0(list2, 3);\n    assert(issame(list2, 3, result2, 3));\n\n    int list3[] = {5, 2, 5, 2, 3, 3, 9, 0, 123};\n    int result3[] = {6, 3, 6, 3, 4, 4, 10, 1, 124};\n    func0(list3, 9);\n    assert(issame(list3, 9, result3, 9));\n\n    return 0;\n}",
+  "dataset": "humaneval"
+ },
+ {
+  "index": 4712,
+  "language": "c",
+  "func_dep": "\n\n#include <stdio.h>\n\n#include <assert.h>\n\n\n\n",
+  "func": "void func0(const int test_tup[], int n, int res[]) {\n\n    for (int i = 0; i < n; i++) {\n\n        res[i] = ~test_tup[i];\n\n    }\n\n}\n\n\n\n",
+  "test": "int main() {\n\n    int res[6];\n\n\n\n    int test1[] = {7, 8, 9, 1, 10, 7};\n\n    int expected1[] = {-8, -9, -10, -2, -11, -8};\n\n    func0(test1, 6, res);\n\n    for (int i = 0; i < 6; i++) assert(res[i] == expected1[i]);\n\n\n\n    int test2[] = {2, 4, 5, 6, 1, 7};\n\n    int expected2[] = {-3, -5, -6, -7, -2, -8};\n\n    func0(test2, 6, res);\n\n    for (int i = 0; i < 6; i++) assert(res[i] == expected2[i]);\n\n\n\n    int test3[] = {8, 9, 11, 14, 12, 13};\n\n    int expected3[] = {-9, -10, -12, -15, -13, -14};\n\n    func0(test3, 6, res);\n\n    for (int i = 0; i < 6; i++) assert(res[i] == expected3[i]);\n\n\n\n    printf(\"All tests passed!\\n\");\n\n    return 0;\n\n}\n\n",
+  "dataset": "mbpp"
+ }
+]

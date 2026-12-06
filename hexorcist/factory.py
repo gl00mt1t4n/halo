@@ -1,0 +1,364 @@
+"""The data factory: pinned sources, leak-free splits, validated references, and patch tasks from mutants."""
+
+import argparse
+import hashlib
+import json
+import os
+import random
+import re
+import sys
+import tempfile
+import time
+import urllib.request
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from itertools import zip_longest
+from pathlib import Path
+from typing import Any, get_args
+
+import pyarrow as pa
+
+from hexorcist import toolchain
+from hexorcist.asm import Mutation, clean, mutate, mutations
+from hexorcist.grader import STUB, Grader, Run, candidate_c
+from hexorcist.tasks import Opt, Record, Secret, Source, Split, Task, write_jsonl
+
+DATASET = "LLM4Binary/decompile-eval"
+REVISION = "b9271fae3c556e46948559f4176ffa6f8b4f9491"
+LICENSE = "CC0-1.0"
+RAW = Path("data/hexorcist/raw")
+SHA256 = {
+    "humaneval": "9134d4b6f83d251bac6d1175fe0d1ae5c797b568a13ebd5deb6ac11e607f102c",
+    "mbpp": "e31d66e22da45ac441b17a2447e91962c13ebad3991ee3efebb2d38a246ebb92",
+}
+UPSTREAMS = {"humaneval": "openai/human-eval (MIT)", "mbpp": "google-research/mbpp (CC-BY-4.0)"}
+# All of HumanEval stays held out, so HumanEval-Decompile scores stay comparable with LLM4Decompile.
+FRACTIONS: dict[str, dict[Split, float]] = {
+    "humaneval": {"dev": 0.5, "release": 0.5},
+    "mbpp": {"train": 0.8, "dev": 0.1, "release": 0.1},
+}
+OPTS: tuple[Opt, ...] = get_args(Opt)
+JACCARD_LIMIT = 0.8
+NGRAM = 5
+COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
+TOKEN = re.compile(r"\w+|[^\w\s]")
+SIGNATURE = re.compile(r"^/\* answer\.c:\d+:NF \*/ (.*\bfunc0 \(.*?\);)", re.MULTILINE)
+MAIN = re.compile(r"\bmain\s*\(")
+# Garbage reads make some mutants flip between runs (ASLR); a mutant must repeat its results this many times.
+MUTANT_RUNS = 8
+
+
+@dataclass(frozen=True, slots=True)
+class Valid:
+    source: Source
+    signature: str
+    checks: int
+    listings: dict[Opt, str]
+
+
+def normalize(text: str) -> str:
+    # MBPP fields are double-spaced; dropping blank lines makes excerpt, harness and secret line numbers agree.
+    return "".join(line.rstrip() + "\n" for line in text.splitlines() if line.strip())
+
+
+def fetch(name: str, raw: Path) -> Path:
+    path = raw / f"{name}.arrow"
+    if not path.exists():
+        raw.mkdir(parents=True, exist_ok=True)
+        url = f"https://huggingface.co/datasets/{DATASET}/resolve/{REVISION}/{name}/data-00000-of-00001.arrow"
+        urllib.request.urlretrieve(url, path)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    if digest != SHA256[name]:
+        raise ValueError(f"{path}: sha256 {digest} is not the pinned {SHA256[name]}")
+    return path
+
+
+def sources(name: str, rows: list[dict[str, Any]]) -> list[Source]:
+    """One source per problem: C rows repeat each problem once per opt level with identical text."""
+    first: dict[tuple[str, str, str], int] = {}
+    for row in rows:
+        if row["language"] == "c":
+            key = (row["func_dep"], row["func"], row["test"])
+            first[key] = min(first.get(key, row["index"]), row["index"])
+    return [
+        Source(
+            id=f"{name}/{index:04d}",
+            origin=f"hf:{DATASET}@{REVISION}/{name}#index={index}",
+            license=LICENSE,
+            prelude=normalize(prelude),
+            function=normalize(function),
+            tests=normalize(tests),
+        )
+        for (prelude, function, tests), index in sorted(first.items(), key=lambda item: item[1])
+    ]
+
+
+def load(name: str, raw: Path) -> list[Source]:
+    with pa.ipc.open_stream(fetch(name, raw)) as stream:
+        # Only the C text columns: the decompiler outputs would bloat the process every sandbox fork copies.
+        return sources(name, stream.read_all().select(["index", "language", "func_dep", "func", "test"]).to_pylist())
+
+
+def split_of(seed: int, source_id: str) -> Split:
+    point = int(hashlib.sha256(f"{seed}:{source_id}".encode()).hexdigest()[:16], 16) / 2**64
+    fractions = FRACTIONS[source_id.partition("/")[0]]
+    for split, fraction in fractions.items():
+        point -= fraction
+        if point < 0:
+            return split
+    return list(fractions)[-1]
+
+
+def tokens(function: str) -> list[str]:
+    return TOKEN.findall(COMMENT.sub(" ", function))
+
+
+def ngrams(function: str) -> set[tuple[str, ...]]:
+    words = tokens(function)
+    return {tuple(words[i : i + NGRAM]) for i in range(max(len(words) - NGRAM + 1, 1))}
+
+
+def contamination(train: list[Source], held_out: list[Source]) -> list[dict[str, Any]]:
+    """Train sources whose function is a near-copy of a held-out one, by token 5-gram Jaccard."""
+    held = [(s.id, ngrams(s.function)) for s in held_out]
+    drops = []
+    for source in train:
+        grams = ngrams(source.function)
+        best = max(((len(grams & g) / len(grams | g), i) for i, g in held), default=(0.0, ""))
+        if best[0] >= JACCARD_LIMIT:
+            drops.append({"id": source.id, "near": best[1], "jaccard": round(best[0], 4)})
+    return drops
+
+
+def passes(run: Run) -> bool:
+    return run.build_error is None and run.completed and not run.timed_out and all(ok for _, ok in run.results)
+
+
+class Rejected(Exception):  # noqa: N818 - a reason, not an error
+    """A source fails validation; the message is the reason counted in the manifest."""
+
+
+def _signature(cwd: Path) -> str:
+    found = SIGNATURE.search((cwd / "answer.aux").read_text())
+    if not found:
+        raise Rejected("no func0 prototype")
+    return found.group(1)
+
+
+def _checked(grader: Grader, source: Source, signature: str, cwd: Path, *, sanitize: bool = False) -> Run:
+    if not toolchain.localize(cwd, "answer.o").ok:
+        raise Rejected("localize fails")
+    run = grader.run_checks(source, signature, cwd / "answer.o", sanitize=sanitize)
+    if run.build_error is not None:
+        raise Rejected("harness or link fails")
+    if not passes(run):
+        raise Rejected("undefined behavior or memory error" if sanitize else "reference fails its tests")
+    return run
+
+
+def _compiled(cwd: Path, text: str, opt: str, extra: tuple[str, ...], reason: str) -> None:
+    cwd.mkdir()
+    (cwd / "answer.c").write_text(text)
+    if not toolchain.compile_c(cwd, "answer", opt, extra).ok:
+        raise Rejected(reason)
+
+
+def validate(grader: Grader, source: Source, root: Path) -> Valid:
+    """Prove the reference at every opt level, its cleaned listings, and a sanitizer build; else raise Rejected."""
+    text = candidate_c(source.prelude, source.prelude + source.function)
+    _compiled(root / "aux", text, "O0", ("-fsyntax-only", "-aux-info", "answer.aux"), "does not compile")
+    signature = _signature(root / "aux")
+    runs: list[Run] = []
+    listings: dict[Opt, str] = {}
+    for opt in OPTS:
+        cwd, asm_cwd = root / opt, root / f"{opt}-listing"
+        _compiled(cwd, text, opt, (), "does not compile")
+        listings[opt] = clean((cwd / "answer.s").read_text())
+        asm_cwd.mkdir()
+        if not toolchain.assemble(asm_cwd, "answer", listings[opt]).ok:
+            raise Rejected("cleaned listing does not assemble")
+        runs += [_checked(grader, source, signature, cwd), _checked(grader, source, signature, asm_cwd)]
+    _compiled(root / "asan", text, "O1", toolchain.SANITIZE, "sanitizer build fails")
+    runs.append(_checked(grader, source, signature, root / "asan", sanitize=True))
+    if len({len(run.results) for run in runs}) != 1:
+        raise Rejected("check counts differ")
+    if not runs[0].results:
+        raise Rejected("no checks")
+    _compiled(root / "stub", candidate_c(source.prelude, STUB), "O0", (), "stub does not compile")
+    if toolchain.localize(root / "stub", "answer.o").ok and passes(
+        grader.run_checks(source, signature, root / "stub" / "answer.o")
+    ):
+        raise Rejected("tests pass a stub returning 0")
+    return Valid(source, signature, len(runs[0].results), listings)
+
+
+def main_lines(tests: str) -> range:
+    """Test lines (1-based) of the body of `main`, found by brace depth outside strings."""
+    lines = [re.sub(r'"(?:\\.|[^"\\])*"' + r"|'(?:\\.|[^'\\])*'", '""', line) for line in tests.splitlines()]
+    start = next(i for i, line in enumerate(lines) if MAIN.search(line))
+    depth, opened = 0, False
+    for i in range(start, len(lines)):
+        depth += lines[i].count("{") - lines[i].count("}")
+        opened = opened or "{" in lines[i]
+        if opened and depth <= 0:
+            return range(start + 1, i + 2)
+    return range(start + 1, len(lines) + 1)
+
+
+def interleave(candidates: list[Mutation], rng: random.Random) -> list[Mutation]:
+    rng.shuffle(candidates)
+    by_operator: dict[str, list[Mutation]] = defaultdict(list)
+    for mutation in candidates:
+        by_operator[mutation.operator].append(mutation)
+    rounds = zip_longest(*(by_operator[op] for op in sorted(by_operator)))
+    return [m for round_ in rounds for m in round_ if m is not None]
+
+
+def mutant_failure(grader: Grader, valid: Valid, buggy: str, cwd: Path) -> int | None:
+    """Return the first failing test line of a deterministic, completing mutant that fails inside `main`."""
+    cwd.mkdir()
+    if not toolchain.assemble(cwd, "answer", buggy).ok or not toolchain.localize(cwd, "answer.o").ok:
+        return None
+    first = grader.run_checks(valid.source, valid.signature, cwd / "answer.o")
+    failed = [line for line, ok in first.results if not ok]
+    if first.build_error is not None or not first.completed or first.timed_out or not failed:
+        return None
+    if failed[0] not in main_lines(valid.source.tests):
+        return None
+    again = (grader.run_checks(valid.source, valid.signature, cwd / "answer.o") for _ in range(MUTANT_RUNS - 1))
+    return failed[0] if all(run.completed and run.results == first.results for run in again) else None
+
+
+@dataclass(frozen=True, slots=True)
+class Plan:
+    seed: int
+    patches: int
+    split: Split
+
+
+def records_for(grader: Grader, valid: Valid, plan: Plan, root: Path) -> list[Record]:
+    source, identity = valid.source, toolchain.identity()
+    out = []
+    for opt, listing in valid.listings.items():
+        base = f"{source.id}/{opt}"
+        task = Task(f"{base}/decompile", "decompile", plan.split, opt, listing, None)
+        out.append(Record(task, Secret(source, valid.signature, valid.checks, 0, listing, None, identity)))
+        kept: set[str] = set()
+        for n, mutation in enumerate(interleave(mutations(listing), random.Random(f"{plan.seed}:{base}"))):
+            if len(kept) == plan.patches:
+                break
+            buggy = mutate(listing, mutation)
+            digest = hashlib.sha256(buggy.encode()).hexdigest()[:8]
+            line = None if digest in kept else mutant_failure(grader, valid, buggy, root / f"{opt}-m{n}")
+            if line is None:
+                continue
+            kept.add(digest)
+            failure = "".join(t + "\n" for t in source.tests.splitlines()[:line])
+            task = Task(f"{base}/patch/{digest}", "patch", plan.split, opt, buggy, failure)
+            out.append(Record(task, Secret(source, valid.signature, valid.checks, line, listing, mutation, identity)))
+    return out
+
+
+def process(grader: Grader, source: Source, plan: Plan) -> list[Record] | str:
+    with tempfile.TemporaryDirectory(prefix="hx-factory-") as tmp:
+        try:
+            valid = validate(grader, source, Path(tmp))
+        except Rejected as reason:
+            return str(reason)
+        return records_for(grader, valid, plan, Path(tmp))
+
+
+def _function_key(function: str) -> str:
+    return " ".join(tokens(function))
+
+
+def dedupe(loaded: list[Source]) -> tuple[list[Source], int]:
+    seen: set[str] = set()
+    kept = []
+    for source in loaded:
+        key = _function_key(source.function)
+        if key not in seen:
+            seen.add(key)
+            kept.append(source)
+    return kept, len(loaded) - len(kept)
+
+
+@dataclass(frozen=True, slots=True)
+class Built:
+    records: list[Record]
+    manifest: dict[str, Any]
+
+
+def build(loaded: list[Source], seed: int, patches: int, workers: int) -> Built:
+    unique, duplicates = dedupe(loaded)
+    splits = {s.id: split_of(seed, s.id) for s in unique}
+    train = [s for s in unique if splits[s.id] == "train"]
+    drops = contamination(train, [s for s in unique if splits[s.id] != "train"])
+    dropped = {d["id"] for d in drops}
+    kept_sources = [s for s in unique if s.id not in dropped]
+    with Grader() as grader, ThreadPoolExecutor(workers) as pool:
+        results = list(pool.map(lambda s: process(grader, s, Plan(seed, patches, splits[s.id])), kept_sources))
+    rejected = Counter(r for r in results if isinstance(r, str))
+    rejected["duplicate function"] += duplicates
+    records = sorted((r for rs in results if not isinstance(rs, str) for r in rs), key=lambda r: r.task.id)
+    manifest = {
+        "loaded": len(loaded),
+        "kept": sum(not isinstance(r, str) for r in results),
+        "rejected": dict(sorted((k, v) for k, v in rejected.items() if v)),
+        "contamination_drops": drops,
+        "counts": dict(sorted(Counter(f"{r.task.split}/{r.task.kind}" for r in records).items())),
+        "rejected_ids": sorted(s.id for s, r in zip(kept_sources, results, strict=True) if isinstance(r, str)),
+    }
+    return Built(records, manifest)
+
+
+def write(out: Path, built: Built, settings: dict[str, Any]) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    files = {}
+    for split in get_args(Split):
+        path = out / f"{split}.jsonl"
+        write_jsonl(path, [r for r in built.records if r.task.split == split])
+        files[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    datasets = settings["datasets"]
+    manifest = {
+        "dataset": DATASET,
+        "revision": REVISION,
+        "license": LICENSE,
+        "upstreams": {name: UPSTREAMS[name] for name in datasets},
+        "raw_sha256": {name: SHA256[name] for name in datasets},
+        "files": files,
+        "toolchain": toolchain.identity(),
+        "flags": list(toolchain.FLAGS),
+        "fractions": {name: FRACTIONS[name] for name in datasets},
+        "network_isolation": toolchain.network_isolated(),
+        **settings,
+        **built.manifest,
+    }
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m hexorcist.factory")
+    commands = parser.add_subparsers(dest="command", required=True)
+    make = commands.add_parser("build", help="build train/dev/release JSONL and a manifest")
+    make.add_argument("--out", type=Path, required=True)
+    make.add_argument("--seed", type=int, default=0)
+    make.add_argument("--patches", type=int, default=3)
+    make.add_argument("--limit", type=int, help="first N sources per dataset")
+    make.add_argument("--datasets", nargs="+", choices=sorted(FRACTIONS), default=sorted(FRACTIONS))
+    make.add_argument("--workers", type=int, default=os.cpu_count() or 1)
+    args = parser.parse_args(argv)
+    started = time.perf_counter()
+    loaded = [s for name in args.datasets for s in load(name, RAW)[: args.limit]]
+    built = build(loaded, args.seed, args.patches, args.workers)
+    settings = {"seed": args.seed, "patches": args.patches, "limit": args.limit, "datasets": args.datasets}
+    write(args.out, built, settings)
+    summary = {k: v for k, v in built.manifest.items() if k not in {"rejected_ids", "contamination_drops"}}
+    print(json.dumps(summary | {"contamination_drops": len(built.manifest["contamination_drops"])}, indent=2))
+    print(f"network isolation: {toolchain.network_isolated()}; wall time {time.perf_counter() - started:.1f} s")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

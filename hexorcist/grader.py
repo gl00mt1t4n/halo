@@ -267,7 +267,8 @@ def grade_many(grader: Grader, items: Iterable[tuple[Record, str]], workers: int
         return list(pool.map(lambda item: grader.grade(*item), items))
 
 
-WRONG_ANSWER = "```c\nlong func0(void) { return 0; }\n```\n"
+STUB = "long func0(void) { return 0; }\n"
+WRONG_ANSWER = f"```c\n{STUB}```\n"
 UNTOUCHED_ANSWER = "```diff\n@@ 1\n```\n"
 
 
