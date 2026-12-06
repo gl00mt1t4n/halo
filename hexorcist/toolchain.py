@@ -42,7 +42,9 @@ class Exec:
     report: str
 
 
-def _limit_tool() -> None:
+def _limit_tool(timeout: float) -> None:
+    cpu = int(timeout) + 1  # per process, so it bounds cc1 and as, not just the driver
+    resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
     resource.setrlimit(resource.RLIMIT_AS, (4 * GIB, 4 * GIB))
     resource.setrlimit(resource.RLIMIT_FSIZE, (256 << 20, 256 << 20))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
@@ -50,22 +52,26 @@ def _limit_tool() -> None:
 
 def tool(argv: list[str], cwd: Path, timeout: float = TOOL_TIMEOUT) -> Tool:
     env = {"PATH": os.environ["PATH"], "LC_ALL": "C", "TMPDIR": str(cwd)}
-    try:
-        done = subprocess.run(
-            argv,
-            cwd=cwd,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            errors="replace",
-            timeout=timeout,
-            preexec_fn=_limit_tool,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return Tool(ok=False, output=f"{argv[0]} timed out after {timeout:g} s")
-    return Tool(ok=done.returncode == 0, output=done.stderr + done.stdout)
+    # Own session: on timeout the whole group dies, so cc1 or as cannot keep the pipes open.
+    with subprocess.Popen(
+        argv,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        errors="replace",
+        start_new_session=True,
+        preexec_fn=lambda: _limit_tool(timeout),  # noqa: PLW1509 - see run()
+    ) as proc:
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            return Tool(ok=False, output=f"{argv[0]} timed out after {timeout:g} s")
+    return Tool(ok=proc.returncode == 0, output=err + out)
 
 
 def _first_line(argv: list[str]) -> str:

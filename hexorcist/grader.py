@@ -29,7 +29,7 @@ MAIN = re.compile(r"\bmain\s*\(")
 FENCE = re.compile(r"^```[ \t]*([\w+-]*)[^\n]*\n(.*?)^```", re.DOTALL | re.MULTILINE)
 INLINE_ASM = re.compile(r"\b(asm|__asm|__asm__)\b")
 STRING = re.compile(r'"(?:\\.|[^"\\])*"' + r"|'(?:\\.|[^'\\])*'")
-LINE_MARKER = re.compile(r'^# (\d+) "((?:\\.|[^"\\])*)"((?: \d)*)$')
+LINE_MARKER = re.compile(r'^# (\d+) "((?:\\.|[^"\\])*)"')
 # A candidate could relabel its own lines as a system header with these and hide inline assembly.
 FORGED_MARKER = re.compile(r"^\s*#\s*(line\b|\d|pragma\s+GCC\s+system_header)", re.MULTILINE)
 DECOMPILE_FENCES = ("c", "C", "")
@@ -64,6 +64,10 @@ static void hx_check(int ok, int line) { hx_record('C', line, ok); }
 """
 
 
+class HarnessError(RuntimeError):
+    """The test harness does not build: a broken record or toolchain, never a model failure."""
+
+
 class Outcome(StrEnum):
     PASSED = "passed"
     REJECTED = "rejected"
@@ -95,8 +99,10 @@ class Verdict:
 
 
 def extract(answer: str, fences: tuple[str, ...]) -> str:
-    blocks = [body for lang, body in FENCE.findall(answer) if lang in fences]
-    return blocks[-1] if blocks else answer
+    """Last block in a preferred language, else the last fenced block of any language, else the whole answer."""
+    blocks = FENCE.findall(answer)
+    preferred = [body for lang, body in blocks if lang in fences]
+    return preferred[-1] if preferred else blocks[-1][1] if blocks else answer
 
 
 def candidate_c(prelude: str, code: str) -> str:
@@ -107,12 +113,13 @@ def candidate_c(prelude: str, code: str) -> str:
 
 def inline_asm(preprocessed: str) -> str | None:
     """Return the first candidate-attributed line of a `.i` file that holds inline assembly."""
-    system = False
+    # By file name, not system-header flags: `#include __FILE__` plus `_Pragma("GCC system_header")` sets the flags.
+    ours = False
     for line in preprocessed.splitlines():
         marker = LINE_MARKER.match(line)
         if marker:
-            system = "3" in marker.group(3).split()
-        elif not system and INLINE_ASM.search(STRING.sub('""', line)):
+            ours = marker.group(2) == f"{CANDIDATE}.c"
+        elif ours and INLINE_ASM.search(STRING.sub('""', line)):
             return line.strip()
     return None
 
@@ -150,7 +157,7 @@ class Grader:
     def __exit__(self, *_: object) -> None:
         self.close()
 
-    def _harness(self, source: Source, signature: str, *, sanitize: bool) -> tuple[Path, toolchain.Tool]:
+    def _harness(self, source: Source, signature: str, *, sanitize: bool) -> Path:
         text = harness_c(source, signature, self.nonce)
         key = hashlib.sha256(f"{sanitize}:{text}".encode()).hexdigest()[:16]
         with self._lock:
@@ -160,20 +167,33 @@ class Grader:
                 future = self._harnesses[key] = Future()
         cwd = Path(self._dir.name)
         if owner:
-            (cwd / f"{key}.c").write_text(text)
-            extra = toolchain.SANITIZE if sanitize else ()
-            future.set_result(toolchain.compile_c(cwd, key, "O1" if sanitize else "O0", extra))
-        return cwd / f"{key}.o", future.result()
-
-    def run_checks(self, source: Source, signature: str, obj: Path, *, sanitize: bool = False) -> Run:
-        harness, built = self._harness(source, signature, sanitize=sanitize)
+            try:
+                (cwd / f"{key}.c").write_text(text)
+                extra = toolchain.SANITIZE if sanitize else ()
+                future.set_result(toolchain.compile_c(cwd, key, "O1" if sanitize else "O0", extra))
+            except BaseException as error:  # waiting threads must see the failure, not block forever
+                future.set_exception(error)
+                raise
+        built = future.result()
         if not built.ok:
-            return _unbuilt(f"the test harness does not build:\n{built.output}")
+            raise HarnessError(f"{source.id}: the test harness does not build:\n{built.output}")
+        return cwd / f"{key}.o"
+
+    def link_checks(self, source: Source, signature: str, obj: Path, *, sanitize: bool = False) -> str | None:
+        """Link `obj` with the harness into `test` beside it; return link errors, or None."""
+        harness = self._harness(source, signature, sanitize=sanitize)
         cwd = obj.parent
         linked = toolchain.link(cwd, [obj.name, str(harness)], "test", toolchain.SANITIZE if sanitize else ())
-        if not linked.ok:
-            return _unbuilt(_trim(linked.output.replace(str(harness), "harness.o"), cwd))
-        ran = toolchain.run(cwd / "test", self.timeout, asan=sanitize)
+        return None if linked.ok else _trim(linked.output.replace(str(harness), "harness.o"), cwd)
+
+    def run_checks(self, source: Source, signature: str, obj: Path, *, sanitize: bool = False) -> Run:
+        error = self.link_checks(source, signature, obj, sanitize=sanitize)
+        if error is not None:
+            return Run(results=(), completed=False, status=None, signal=None, timed_out=False, build_error=error)
+        return self.run_linked(obj.parent / "test", sanitize=sanitize)
+
+    def run_linked(self, exe: Path, *, sanitize: bool = False) -> Run:
+        ran = toolchain.run(exe, self.timeout, asan=sanitize)
         results, completed = [], False
         for line, ok, end in self.record.findall(ran.report):
             if end:
@@ -225,10 +245,6 @@ class Grader:
         outcome, feedback = judge(record, run, self.timeout)
         passed = sum(ok for _, ok in run.results)
         return Verdict(outcome, passed, record.secret.checks, feedback, changed, scores[0], scores[1])
-
-
-def _unbuilt(error: str) -> Run:
-    return Run(results=(), completed=False, status=None, signal=None, timed_out=False, build_error=error)
 
 
 def _early(record: Record, outcome: Outcome, feedback: str, *, changed: int | None = None) -> Verdict:

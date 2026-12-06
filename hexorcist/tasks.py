@@ -66,9 +66,8 @@ def _parse(line: str) -> Record:
         if value not in get_args(domain):
             raise ValueError(f"{task.id}: {value!r} is not one of {get_args(domain)}")
     patch = task.kind == "patch"
-    if (task.failure is not None, record.secret.mutation is not None, task.id.split("/")[3] == "patch") != (
-        patch,
-    ) * 3:
+    flags = (task.failure is not None, record.secret.mutation is not None, "/patch/" in task.id)
+    if any(flag != patch for flag in flags):
         raise ValueError(f"{task.id}: kind {task.kind!r} disagrees with its failure, mutation or id")
     if not patch and (record.secret.visible_through or task.asm != record.secret.reference):
         raise ValueError(f"{task.id}: a decompile task shows no checks and its listing is the reference")

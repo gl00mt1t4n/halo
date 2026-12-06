@@ -177,8 +177,9 @@ def _offset(mnemonic: str, operands: list[str]) -> list[tuple[str, str | None]]:
 
 def _drop(mnemonic: str, operands: list[str]) -> list[tuple[str, str | None]]:
     parts = _sized(mnemonic, DROPPABLE)
-    zeroing = bool(parts) and parts[0] == "xor" and len(set(operands)) == 1  # type: ignore[index]
-    return [("drop", None)] if parts and not zeroing else []
+    if not parts or (parts[0] == "xor" and len(set(operands)) == 1):
+        return []
+    return [("drop", None)]
 
 
 OPERATORS = (_condition, _immediate, _arith, _swap, _offset, _drop)
@@ -232,11 +233,12 @@ def _hunk_start(header: str, cursor: int, size: int) -> int:
 
 def _consume(raw: str, lines: list[str], cursor: int) -> str:
     """Check a removed or kept patch line against the listing line at the cursor and return the listing line."""
-    if raw[0] not in "- ":
+    if raw[0] not in "- \t":
         raise PatchError(f"line {raw!r} must start with '-', '+', ' ' or '@@'")
     if cursor > len(lines):
         raise PatchError(f"{raw!r} reaches past the end of the listing ({len(lines)} lines)")
-    text = LINE_NUMBER.sub("\t", raw[1:], count=1)
+    # A line starting with a tab is context copied without its leading space.
+    text = raw if raw[0] == "\t" else LINE_NUMBER.sub("\t", raw[1:], count=1)
     if canon(text) != canon(lines[cursor - 1]):
         raise PatchError(f"line {cursor} is {lines[cursor - 1].strip()!r}, not {text.strip()!r}")
     return lines[cursor - 1]
@@ -260,7 +262,7 @@ def apply_patch(listing: str, patch: str) -> str:
             out.append(_added(LINE_NUMBER.sub("\t", raw[1:], count=1)))
         else:
             kept = _consume(raw, lines, cursor)
-            if raw[0] == " ":
+            if raw[0] != "-":
                 out.append(kept)
             cursor += 1
     if not cursor:

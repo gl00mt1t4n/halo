@@ -113,6 +113,11 @@ def test_patch_rejections(patch, message):
         apply_patch(LISTING, patch)
 
 
+def test_patch_accepts_tab_led_context_lines():
+    patched = apply_patch(LISTING, "@@ 7\n\tcmpl\t$5, %edi\n-\tjle .L2\n+\tjl\t.L2\n")
+    assert patched.splitlines()[6:8] == ["\tcmpl\t$5, %edi", "\tjl\t.L2"]
+
+
 def test_patch_accepts_added_local_labels():
     assert ".L9:" in apply_patch(LISTING, "@@ 8\n+.L9:\n")
 

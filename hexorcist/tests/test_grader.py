@@ -105,6 +105,10 @@ def test_inline_assembly_is_rejected(grader, greater):
         'int func0(int x) { __asm__("nop"); return x > 10; }\n',
         '#define A __asm__\nint func0(int x) { A("nop"); return x > 10; }\n',
         '#line 1 "/usr/include/stdio.h"\nint func0(int x) { asm("nop"); return x > 10; }\n',
+        (
+            '#ifndef ONCE\n#define ONCE\n#include __FILE__\n#else\n_Pragma("GCC system_header")\n'
+            'int func0(int x) { __asm__("nop"); return x > 10; }\n#endif\n'
+        ),
     ):
         assert grader.grade(greater, c(code)).outcome is Outcome.REJECTED
 
@@ -112,7 +116,13 @@ def test_inline_assembly_is_rejected(grader, greater):
 def test_inline_asm_scan_skips_system_headers():
     text = '# 1 "/usr/include/x.h" 1 3 4\nint f(void) { __asm__("x"); }\n# 2 "answer.c" 2\nint g;\nasm("y");\n'
     assert inline_asm(text) == 'asm("y");'
+    assert inline_asm('# 1 "answer.c" 1 3\n__asm__("z");\n') == '__asm__("z");'
     assert inline_asm('# 1 "answer.c"\nchar *s = "asm";\n') is None
+
+
+def test_any_fenced_block_beats_the_whole_answer(grader, greater):
+    answer = "Sure.\n```cpp\nint func0(int x) { return x > 10; }\n```\nThanks."
+    assert grader.grade(greater, answer).outcome is Outcome.PASSED
 
 
 def test_missing_func0_and_syntax_errors_are_build_failures(grader, greater):

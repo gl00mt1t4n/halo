@@ -21,7 +21,7 @@ import pyarrow as pa
 
 from hexorcist import toolchain
 from hexorcist.asm import Mutation, clean, mutate, mutations
-from hexorcist.grader import STUB, Grader, Run, candidate_c
+from hexorcist.grader import STUB, Grader, HarnessError, Run, candidate_c
 from hexorcist.tasks import Opt, Record, Secret, Source, Split, Task, write_jsonl
 
 DATASET = "LLM4Binary/decompile-eval"
@@ -149,9 +149,12 @@ def _signature(cwd: Path) -> str:
 def _checked(grader: Grader, source: Source, signature: str, cwd: Path, *, sanitize: bool = False) -> Run:
     if not toolchain.localize(cwd, "answer.o").ok:
         raise Rejected("localize fails")
-    run = grader.run_checks(source, signature, cwd / "answer.o", sanitize=sanitize)
+    try:
+        run = grader.run_checks(source, signature, cwd / "answer.o", sanitize=sanitize)
+    except HarnessError as error:
+        raise Rejected("test harness does not build") from error
     if run.build_error is not None:
-        raise Rejected("harness or link fails")
+        raise Rejected("link fails")
     if not passes(run):
         raise Rejected("undefined behavior or memory error" if sanitize else "reference fails its tests")
     return run
@@ -220,13 +223,13 @@ def mutant_failure(grader: Grader, valid: Valid, buggy: str, cwd: Path) -> int |
     cwd.mkdir()
     if not toolchain.assemble(cwd, "answer", buggy).ok or not toolchain.localize(cwd, "answer.o").ok:
         return None
-    first = grader.run_checks(valid.source, valid.signature, cwd / "answer.o")
+    if grader.link_checks(valid.source, valid.signature, cwd / "answer.o") is not None:
+        return None
+    first = grader.run_linked(cwd / "test")
     failed = [line for line, ok in first.results if not ok]
-    if first.build_error is not None or not first.completed or first.timed_out or not failed:
+    if not first.completed or first.timed_out or not failed or failed[0] not in main_lines(valid.source.tests):
         return None
-    if failed[0] not in main_lines(valid.source.tests):
-        return None
-    again = (grader.run_checks(valid.source, valid.signature, cwd / "answer.o") for _ in range(MUTANT_RUNS - 1))
+    again = (grader.run_linked(cwd / "test") for _ in range(MUTANT_RUNS - 1))
     return failed[0] if all(run.completed and run.results == first.results for run in again) else None
 
 
