@@ -43,13 +43,13 @@ For each performance gate, measure the named comparison first on the same fixed 
 
 ## PR1 Build the grader and data factory
 
-- [ ] Depends on the completed PR0 entry checks and the existing `hexorcist/` scaffold.
-- [ ] Files. `hexorcist/tasks.py`, `hexorcist/grader.py`, and their tests and fixtures under `hexorcist/tests/`.
-- [ ] Build a seeded generator for small C functions compiled at `-O0`, `-O1`, and `-O2`. Retain a patch task only if the original passes and the mutation fails a visible test. Split train, development, and release by source family before generating compiler variants or mutations. Record provenance and license for each source. Reject functions whose test results change across build settings.
-- [ ] Result. A task bundle identifies the task type, disassembly, and any visible failure. Private grader inputs hold the build metadata and extra tests. Run model-generated code with an isolated, bounded runner that has no credentials or network access.
-- [ ] Unit. Test that splits stay disjoint across variants. Reject malformed edits and edits outside the supplied function.
-- [ ] Live. In the public image, grade a known-good C answer, a known-good repair, and a wrong answer that passes the visible assertion. Both good answers must pass the extra tests. The wrong answer must fail. A hanging answer must time out without blocking the next task.
-- [ ] Performance. Time the same compile and test work directly with gcc before adding the grader. On a fixed fixture batch, fail if the grader's 95th-percentile latency exceeds twice that baseline.
+- [x] Depends on the completed PR0 entry checks and the existing `hexorcist/` scaffold.
+- [x] Files. `hexorcist/toolchain.py` (pinned gcc and sandbox), `asm.py` (listings, mutations, patch format), `tasks.py` (records, prompts), `grader.py` (harness, verdicts, `selfcheck`/`bench` CLI), `factory.py` (sources, splits, build CLI), their tests and a real-row fixture under `hexorcist/tests/`, and strict ruff and mypy gates in `hexorcist/pyproject.toml`.
+- [x] Build tasks from the pinned `LLM4Binary/decompile-eval` HumanEval and MBPP C problems (CC0) at `-O0` to `-O3`. Retain a patch task only if the original passes and the mutation fails a visible test. Split by source before generating variants or mutations: all of HumanEval goes to dev and release, and MBPP goes 80/10/10. Drop train functions that nearly copy held-out ones. Record provenance and license for each source. Reject sources whose results change across opt levels or under ASan and UBSan, and sources whose tests pass a stub.
+- [x] Result. A task bundle identifies the task type, disassembly, and any visible failure. Private grader inputs hold the build metadata and extra tests. Model-generated code runs in a bounded runner with no credentials, no fork, and no network where the host allows it.
+- [x] Unit. Test that splits stay disjoint across variants. Reject malformed edits and edits outside the supplied function.
+- [x] Live. Build dev and release, then run `python -m hexorcist.grader selfcheck` on both locally. Every gold answer must pass, every untouched patch listing must fail at its shown line, a wrong answer must fail, and hanging answers must time out without blocking the next task. Result: 0 mismatches on 5,249 records (1,380 decompile and 3,869 patch tasks from 345 sources, built in 256 s). The same check runs in the public image in PR2. This laptop has no Docker and too little disk for the 14.6 GB image.
+- [x] Performance. Time the same compile and test work directly with gcc before adding the grader. On a fixed fixture batch, fail if the grader's 95th-percentile latency exceeds twice that baseline. Result on 200 dev records: baseline p95 156 ms, grader p95 227 ms cold and 154 ms warm, 1.45× cold.
 
 ## PR2 Measure the base models
 
@@ -58,14 +58,14 @@ For each performance gate, measure the named comparison first on the same fixed 
 - [ ] Build one eval entry point for the base model and the eventual checkpoint. Compare the PR0 Qwen base with `gpt-oss-20b` on the same development cases. Use each model's native chat template. For empty replies, separate token exhaustion, formatting errors, and provider failures using the response metadata and a second inference path. Measure an open LLM4Decompile baseline on its supported decompile cases. Keep the Sonnet pilot as a separate reference.
 - [ ] Result. Confirm the recorded entry or propose a change based on the two-task development scores, inference reliability, and local fit. Record any approved model or track change in both submission files before training. Pin the model revision and decoding budget. Ask before dropping a task if neither base is viable on both.
 - [ ] Unit. Empty and truncated outputs stay in the count. A missing answer cannot inherit a previous answer's score.
-- [ ] Live. On a small development slice, run the same command with public model weights in the Halo image. Both tasks must produce scores with no keys. Review the command and score output before merge.
+- [ ] Live. On a small development slice, run the same command with public model weights in the Halo image. Both tasks must produce scores with no keys. In the same job, run the grader `selfcheck` on dev and release. Review the command and score output before merge.
 - [ ] Performance. Record peak memory with each base's reference runner before using the eval command. Repeat on the same local target. Fail if the new path swaps or exceeds available memory.
 
 ## PR3 Generate compiler-filtered teacher data
 
 - [ ] Depends on a base model, a stable prompt contract, and an approved pilot cap.
 - [ ] Files. `hexorcist/teacher.py` and `hexorcist/tests/test_teacher.py`. Store generated data outside Git.
-- [ ] Verify source and teacher terms before sending any cases. Use one approved teacher provider. Generate answers on the training split and keep only rows that pass the grader. Include a second attempt only when one compiler or test error leads to a passing answer.
+- [ ] Build the MBPP train split with the PR1 factory first. Verify source and teacher terms before sending any cases. Use one approved teacher provider. Generate answers on the training split and keep only rows that pass the grader. Include a second attempt only when one compiler or test error leads to a passing answer.
 - [ ] Result. Publishable Halo SFT rows with provenance, pass rates, and cost per kept row for each task.
 - [ ] Unit. An unlicensed, failing, or out-of-split row cannot enter the SFT export.
 - [ ] Live. Run one licensed batch through the teacher and grader. Both tasks must yield at least one distinct passing row. Inspect a successful retry if the batch produced one.
