@@ -53,7 +53,7 @@ For each performance gate, measure the named comparison first on the same fixed 
 
 ## PR2 Measure the base models
 
-- [ ] Depends on a grader and split manifest that pass PR1.
+- [ ] Depends on a grader and split manifest that pass PR1. Before any baseline score, rebuild dev and release on Ubuntu with `libc6-dbg`, so Valgrind runs on dynamic binaries for every source (closing the 63-source gap and heap overruns) and the task compiler matches the judges' gcc. Then grade every untouched patch listing 50 times and drop any task that disagrees.
 - [ ] Files. `hexorcist/eval.py` and `hexorcist/tests/test_eval.py`.
 - [ ] Build one eval entry point for the base model and the eventual checkpoint. Compare the PR0 Qwen base with `gpt-oss-20b` on the same development cases. Use each model's native chat template. For empty replies, separate token exhaustion, formatting errors, and provider failures using the response metadata and a second inference path. Measure an open LLM4Decompile baseline on its supported decompile cases. Keep the Sonnet pilot as a separate reference.
 - [ ] Result. Confirm the recorded entry or propose a change based on the two-task development scores, inference reliability, and local fit. Record any approved model or track change in both submission files before training. Pin the model revision and decoding budget. Ask before dropping a task if neither base is viable on both.
