@@ -23,7 +23,6 @@ import pyarrow as pa
 from hexorcist import toolchain
 from hexorcist.asm import Mutation, clean, mutate, mutations
 from hexorcist.grader import (
-    STUB,
     UNTOUCHED_ANSWER,
     Grader,
     HarnessError,
@@ -204,12 +203,20 @@ def validate(grader: Grader, source: Source, root: Path) -> Valid:
         raise Rejected("check counts differ")
     if not runs[0].results:
         raise Rejected("no checks")
-    _compiled(root / "stub", candidate_c(source.prelude, STUB), "O0", (), "stub does not compile")
-    if toolchain.localize(root / "stub", "answer.o").ok and passes(
-        grader.run_checks(source, signature, root / "stub" / "answer.o")
+    stub = root / "stub"
+    stub.mkdir()
+    toolchain.assemble(stub, "answer", STUB)
+    # A stub leaves output arrays unwritten, so some tests read garbage and pass it on some runs: one pass rejects.
+    if grader.link_checks(source, signature, stub / "answer.o") is None and any(
+        passes(grader.run_linked(stub / "test")) for _ in range(MUTANT_RUNS)
     ):
         raise Rejected("tests pass a stub returning 0")
     return Valid(source, signature, len(runs[0].results), listings)
+
+
+# Zero in every return register: a C stub returning long would leave a float result as garbage in %xmm0,
+# which passed some tests on some runs.
+STUB = "\t.text\n\t.globl\tfunc0\nfunc0:\n\txorl\t%eax, %eax\n\txorl\t%edx, %edx\n\tpxor\t%xmm0, %xmm0\n\tpxor\t%xmm1, %xmm1\n\tret\n"
 
 
 def main_lines(tests: str) -> range:
@@ -234,8 +241,11 @@ def interleave(candidates: list[Mutation], rng: random.Random) -> list[Mutation]
     return [m for round_ in rounds for m in round_ if m is not None]
 
 
-def mutant_failure(grader: Grader, valid: Valid, buggy: str, cwd: Path) -> int | None:
-    """Return the first failing test line of a deterministic, completing mutant that fails inside `main`."""
+def mutant_failure(grader: Grader, valid: Valid, buggy: str, cwd: Path, *, memcheck: bool) -> int | None:
+    """Return the first failing test line of a deterministic, completing mutant that fails inside `main`.
+
+    With `memcheck`, a mutant Valgrind sees reading bad memory is rejected too.
+    """
     cwd.mkdir()
     if not toolchain.assemble(cwd, "answer", buggy).ok or not toolchain.localize(cwd, "answer.o").ok:
         return None
@@ -248,7 +258,20 @@ def mutant_failure(grader: Grader, valid: Valid, buggy: str, cwd: Path) -> int |
     again = (grader.run_linked(cwd / "test") for _ in range(MUTANT_RUNS - 1))
     if not all(run.completed and run.results == first.results for run in again):
         return None
-    return None if grader.reads_bad_memory(valid.source, valid.signature, cwd / "answer.o") else failed[0]
+    if memcheck and grader.reads_bad_memory(valid.source, valid.signature, cwd / "answer.o"):
+        return None
+    return failed[0]
+
+
+def memcheck_usable(grader: Grader, valid: Valid, listing: str, cwd: Path) -> bool:
+    """Whether Valgrind passes the correct listing: on a static binary it misreads glibc's vectorized string code.
+
+    Where it flags the reference too, its reports on mutants carry no signal, and the repeat runs stay the filter.
+    """
+    cwd.mkdir()
+    toolchain.assemble(cwd, "answer", listing)
+    toolchain.localize(cwd, "answer.o")
+    return not grader.reads_bad_memory(valid.source, valid.signature, cwd / "answer.o")
 
 
 @dataclass(frozen=True, slots=True)
@@ -266,12 +289,17 @@ def records_for(grader: Grader, valid: Valid, plan: Plan, root: Path) -> list[Re
         task = Task(f"{base}/decompile", "decompile", plan.split, opt, listing, None)
         out.append(Record(task, Secret(source, valid.signature, valid.checks, 0, listing, None, identity)))
         kept: set[str] = set()
+        memcheck = memcheck_usable(grader, valid, listing, root / f"{opt}-ref")
         for n, mutation in enumerate(interleave(mutations(listing), random.Random(f"{plan.seed}:{base}"))):
             if len(kept) == plan.patches:
                 break
             buggy = mutate(listing, mutation)
             digest = hashlib.sha256(buggy.encode()).hexdigest()[:8]
-            line = None if digest in kept else mutant_failure(grader, valid, buggy, root / f"{opt}-m{n}")
+            line = (
+                None
+                if digest in kept
+                else mutant_failure(grader, valid, buggy, root / f"{opt}-m{n}", memcheck=memcheck)
+            )
             if line is None:
                 continue
             kept.add(digest)
