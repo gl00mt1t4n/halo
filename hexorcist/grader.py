@@ -186,6 +186,18 @@ class Grader:
         linked = toolchain.link(cwd, [obj.name, str(harness)], "test", toolchain.SANITIZE if sanitize else ())
         return None if linked.ok else _trim(linked.output.replace(str(harness), "harness.o"), cwd)
 
+    def reads_bad_memory(self, source: Source, signature: str, obj: Path) -> bool:
+        """Whether Valgrind sees `obj` act on uninitialised or invalid memory under the tests.
+
+        Such reads change with the memory layout, so a task built on one would grade differently run to run.
+        Static linking: Valgrind cannot start on Arch's stripped dynamic loader.
+        """
+        harness = self._harness(source, signature, sanitize=False)
+        cwd = obj.parent
+        if not toolchain.link(cwd, [obj.name, str(harness)], "memcheck", ("-static",)).ok:
+            return True
+        return not toolchain.tool(["valgrind", "-q", "--error-exitcode=99", "./memcheck"], cwd).ok
+
     def run_checks(self, source: Source, signature: str, obj: Path, *, sanitize: bool = False) -> Run:
         error = self.link_checks(source, signature, obj, sanitize=sanitize)
         if error is not None:

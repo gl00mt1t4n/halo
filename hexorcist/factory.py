@@ -6,6 +6,7 @@ import json
 import os
 import random
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -245,7 +246,9 @@ def mutant_failure(grader: Grader, valid: Valid, buggy: str, cwd: Path) -> int |
     if not first.completed or first.timed_out or not failed or failed[0] not in main_lines(valid.source.tests):
         return None
     again = (grader.run_linked(cwd / "test") for _ in range(MUTANT_RUNS - 1))
-    return failed[0] if all(run.completed and run.results == first.results for run in again) else None
+    if not all(run.completed and run.results == first.results for run in again):
+        return None
+    return None if grader.reads_bad_memory(valid.source, valid.signature, cwd / "answer.o") else failed[0]
 
 
 @dataclass(frozen=True, slots=True)
@@ -331,6 +334,8 @@ def build(  # noqa: PLR0913 - the build's settings, passed through
     splits: tuple[Split, ...] = get_args(Split),
 ) -> Built:
     """Split and decontaminate all of `loaded`, then build only the sources whose split is in `splits`."""
+    if not shutil.which("valgrind"):
+        raise RuntimeError("the factory needs valgrind to reject mutants that read bad memory")
     unique, duplicates = dedupe(loaded)
     split = {s.id: split_of(seed, s.id) for s in unique}
     train = [s for s in unique if split[s.id] == "train"]

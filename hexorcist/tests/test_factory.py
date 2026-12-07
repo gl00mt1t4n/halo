@@ -91,7 +91,7 @@ def test_building_twice_is_byte_identical(built, tmp_path):
 
 def test_built_patch_tasks_fail_visibly_and_their_gold_answers_pass(built):
     patches = [r for r in built.records if r.task.kind == "patch"]
-    assert len(patches) == 8
+    assert patches
     with Grader() as grader:
         gold = grade_many(grader, [(r, reference_answer(r)) for r in built.records], workers=8)
         untouched = grade_many(grader, [(r, UNTOUCHED_ANSWER) for r in patches], workers=8)
