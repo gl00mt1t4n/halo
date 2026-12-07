@@ -1,5 +1,6 @@
 import tempfile
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -75,6 +76,15 @@ def test_reference_passes_exactly(grader, greater):
     verdict = grader.grade(greater, reference_answer(greater))
     assert verdict.outcome is Outcome.PASSED
     assert (verdict.passed, verdict.total, verdict.exact, verdict.similarity) == (3, 3, True, 1.0)
+
+
+def test_similarity_is_skipped_for_another_compiler(grader, greater):
+    other = replace(
+        greater, secret=replace(greater.secret, toolchain="gcc 13.3.0 | x86_64-linux-gnu | GNU assembler 2.42")
+    )
+    verdict = grader.grade(other, reference_answer(other))
+    assert verdict.outcome is Outcome.PASSED
+    assert (verdict.similarity, verdict.exact) == (None, None)
 
 
 def test_wrong_c_fails_without_showing_hidden_tests(grader, greater):

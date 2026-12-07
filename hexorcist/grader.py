@@ -222,8 +222,11 @@ class Grader:
         if found:
             return _early(record, Outcome.REJECTED, f"inline assembly is not allowed: {found}")
         listing = clean((cwd / f"{CANDIDATE}.s").read_text(errors="replace"))
-        exact = instructions(listing) == instructions(record.task.asm)
-        return self._verdict(record, cwd, changed=None, scores=(similarity(listing, record.task.asm), exact))
+        scores: tuple[float | None, bool | None] = (None, None)
+        # Another compiler turns even the original C into other assembly, so the score would measure the compiler.
+        if record.secret.toolchain == toolchain.identity():
+            scores = (similarity(listing, record.task.asm), instructions(listing) == instructions(record.task.asm))
+        return self._verdict(record, cwd, changed=None, scores=scores)
 
     def _patch(self, record: Record, patch: str, cwd: Path) -> Verdict:
         try:
