@@ -49,7 +49,7 @@ def build_and_run(listing: str) -> int:
         cwd = Path(tmp)
         assert toolchain.assemble(cwd, "x", listing).ok
         assert toolchain.link(cwd, ["x.o"], "x").ok
-        return toolchain.run(cwd / "x", 2, isolate=False).status or 0
+        return toolchain.run(cwd / "x", 2).status or 0
 
 
 def test_clean_assembles_and_behaves_like_the_original():

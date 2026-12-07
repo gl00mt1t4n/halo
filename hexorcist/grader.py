@@ -140,9 +140,8 @@ def _trim(output: str, cwd: Path) -> str:
 class Grader:
     """Grades answers against records; reuse one instance (and its compiled harnesses) across threads."""
 
-    def __init__(self, timeout: float = RUN_TIMEOUT, *, isolate: bool = True) -> None:
+    def __init__(self, timeout: float = RUN_TIMEOUT) -> None:
         self.timeout = timeout
-        self.isolate = isolate  # False only for code we wrote or compiled ourselves, never model answers
         self.nonce = secrets.token_hex(8)
         self.record = re.compile(rf"^HX{self.nonce} (?:C (\d+) ([01])|(E))$", re.MULTILINE)
         self._dir = tempfile.TemporaryDirectory(prefix="hx-grader-")
@@ -194,7 +193,7 @@ class Grader:
         return self.run_linked(obj.parent / "test", sanitize=sanitize)
 
     def run_linked(self, exe: Path, *, sanitize: bool = False) -> Run:
-        ran = toolchain.run(exe, self.timeout, isolate=self.isolate, asan=sanitize)
+        ran = toolchain.run(exe, self.timeout, asan=sanitize)
         results, completed = [], False
         for line, ok, end in self.record.findall(ran.report):
             if end:
@@ -335,7 +334,7 @@ def selfcheck(path: Path, limit: int | None, hang: int, workers: int) -> int:
     print(
         f"{len(records)} records, {len(items)} probes in {time.perf_counter() - started:.1f} s: {dict(sorted(counts.items()))}"
     )
-    print(f"network isolation: {toolchain.network_isolated()}; mismatches: {mismatches}")
+    print(f"mismatches: {mismatches}")
     return int(mismatches > 0)
 
 
@@ -349,7 +348,7 @@ def _baseline(record: Record, cwd: Path) -> None:
         toolchain.assemble(cwd, "listing", record.secret.reference)
         (cwd / "tests.c").write_text(f"{source.prelude}{record.secret.signature}\n{source.tests}")
         toolchain.tool(["gcc", "-O0", *toolchain.FLAGS, "-pie", "tests.c", "listing.o", "-o", "all", "-lm"], cwd)
-    toolchain.run(cwd / "all", RUN_TIMEOUT, isolate=True)
+    toolchain.run(cwd / "all", RUN_TIMEOUT)
 
 
 def _timed(work: Callable[..., object], *args: object) -> float:

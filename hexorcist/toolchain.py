@@ -1,10 +1,13 @@
 """Pinned gcc/binutils calls and the sandbox that runs compiled tests."""
 
+import atexit
 import os
 import select
+import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -44,10 +47,9 @@ class Exec:
 
 # Python's preexec_fn would fork the whole interpreter under the GIL: ~4 ms a spawn that serializes every
 # worker thread, against ~0.3 ms for an exec'd util-linux `prlimit`.
-def _limits(cpu: float, fsize: int, address_space: int | None = None, *, fork: bool = True) -> list[str]:
+def _limits(cpu: float, fsize: int, address_space: int | None = None) -> list[str]:
     limits = [f"--cpu={int(cpu) + 1}", f"--fsize={fsize}", "--core=0"]
     limits += [] if address_space is None else [f"--as={address_space}"]
-    limits += [] if fork else ["--nproc=0"]
     return ["prlimit", *limits, "--"]
 
 
@@ -109,25 +111,95 @@ def link(cwd: Path, objs: list[str], out: str, extra: tuple[str, ...] = ()) -> T
     return tool(["gcc", "-pie", *extra, *objs, "-o", out, "-lm"], cwd)
 
 
-UNSHARE = ("unshare", "--user", "--net", "--")
+# Installs a seccomp filter, then execs the test program, which keeps it for life; root gets no exemption.
+# A refused call fails with EPERM, so the program sees an error, not a crash.
+LAUNCHER = r"""
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#define LOAD(at) BPF_STMT(BPF_LD | BPF_W | BPF_ABS, (at))
+#define RET(action) BPF_STMT(BPF_RET | BPF_K, (action))
+#define IF(value, yes, no) BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (value), (yes), (no))
+#define ARG(i) (offsetof(struct seccomp_data, args) + 8 * (i))
+#define DENY RET(SECCOMP_RET_ERRNO | EPERM)
+#define ALLOW RET(SECCOMP_RET_ALLOW)
+#define BLOCK(nr) IF(nr, 0, 1), DENY
+/* Opening for write, create or truncate is refused; reads stay open for the dynamic loader. */
+#define READ_ONLY(nr, at) IF(nr, 0, 4), LOAD(ARG(at)), BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, WRITES, 0, 1), DENY, ALLOW
+/* Signals may target only this process (pid 0 is its own group, which holds only it): abort() still works. */
+#define SELF_ONLY(nr) IF(nr, 0, 5), LOAD(ARG(0)), IF(self, 2, 0), IF(0, 1, 0), DENY, ALLOW
+#define WRITES (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC)
+
+int main(int argc, char **argv) {
+    if (argc < 2) return 127;
+    uint32_t self = (uint32_t)getpid();
+    uint64_t path = (uint64_t)(uintptr_t)argv[1];
+    struct sock_filter filter[] = {
+        LOAD(offsetof(struct seccomp_data, arch)), IF(AUDIT_ARCH_X86_64, 1, 0), RET(SECCOMP_RET_KILL_PROCESS),
+        LOAD(offsetof(struct seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 0x40000000, 0, 1), DENY, /* the x32 ABI's numbers */
+        /* exec only the test program: the one call whose path pointer is ours */
+        IF(__NR_execve, 0, 6), LOAD(ARG(0)), IF((uint32_t)path, 0, 3), LOAD(ARG(0) + 4), IF((uint32_t)(path >> 32), 0, 1),
+        ALLOW, DENY,
+        READ_ONLY(__NR_open, 1), READ_ONLY(__NR_openat, 2),
+        SELF_ONLY(__NR_kill), SELF_ONLY(__NR_tkill), SELF_ONLY(__NR_tgkill),
+        BLOCK(__NR_fork), BLOCK(__NR_vfork), BLOCK(__NR_clone), BLOCK(__NR_clone3), BLOCK(__NR_execveat),
+        BLOCK(__NR_socket), BLOCK(__NR_socketpair), BLOCK(__NR_creat), BLOCK(__NR_openat2),
+        BLOCK(__NR_open_by_handle_at), BLOCK(__NR_unlink), BLOCK(__NR_unlinkat), BLOCK(__NR_rename),
+        BLOCK(__NR_renameat), BLOCK(__NR_renameat2), BLOCK(__NR_rmdir), BLOCK(__NR_mkdir), BLOCK(__NR_mkdirat),
+        BLOCK(__NR_link), BLOCK(__NR_linkat), BLOCK(__NR_symlink), BLOCK(__NR_symlinkat), BLOCK(__NR_mknod),
+        BLOCK(__NR_mknodat), BLOCK(__NR_truncate), BLOCK(__NR_chmod), BLOCK(__NR_fchmodat), BLOCK(__NR_chown),
+        BLOCK(__NR_lchown), BLOCK(__NR_fchownat), BLOCK(__NR_utime), BLOCK(__NR_utimes), BLOCK(__NR_utimensat),
+        BLOCK(__NR_futimesat), BLOCK(__NR_setxattr), BLOCK(__NR_lsetxattr), BLOCK(__NR_fsetxattr),
+        BLOCK(__NR_removexattr), BLOCK(__NR_lremovexattr), BLOCK(__NR_fremovexattr), BLOCK(__NR_ptrace),
+        BLOCK(__NR_process_vm_readv), BLOCK(__NR_process_vm_writev), BLOCK(__NR_pidfd_open),
+        BLOCK(__NR_pidfd_send_signal), BLOCK(__NR_rt_sigqueueinfo), BLOCK(__NR_rt_tgsigqueueinfo),
+        /* io_uring would run file and socket operations past the filter */
+        BLOCK(__NR_io_uring_setup), BLOCK(__NR_io_uring_enter), BLOCK(__NR_io_uring_register),
+        ALLOW,
+    };
+    struct sock_fprog program = {sizeof filter / sizeof filter[0], filter};
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) || prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program)) return 126;
+    execv(argv[1], argv + 1);
+    return 127;
+}
+"""
+_launcher_lock = threading.Lock()
 
 
 @cache
-def network_isolated() -> bool:
-    """Whether binaries run without network: the host allows an unprivileged user+net namespace."""
-    try:
-        return subprocess.run([*UNSHARE, "true"], check=False, capture_output=True).returncode == 0
-    except OSError:
-        return False
+def _build_launcher() -> Path:
+    home = Path(tempfile.mkdtemp(prefix="hx-launcher-"))
+    atexit.register(shutil.rmtree, home, ignore_errors=True)
+    (home / "launcher.c").write_text(LAUNCHER)
+    built = tool(["gcc", "-O2", "-std=gnu17", "launcher.c", "-o", "launcher"], home)
+    exe = home / "launcher"
+    # Fail loud: a host that refuses seccomp must not grade answers unsandboxed.
+    if not built.ok or subprocess.run([str(exe), shutil.which("true") or "/bin/true"], check=False).returncode:
+        raise RuntimeError(f"the seccomp launcher does not build or run on this host:\n{built.output}")
+    return exe
 
 
-def run(exe: Path, timeout: float, *, isolate: bool, asan: bool = False) -> Exec:
+def launcher() -> Path:
+    with _launcher_lock:
+        return _build_launcher()
+
+
+def run(exe: Path, timeout: float, *, asan: bool = False) -> Exec:
     """Run `exe` from a fresh empty directory with no input, no stderr, and stdout captured to a report.
 
-    `isolate` adds a user+net namespace when the host allows one: needed for untrusted code, but it costs ~13 ms a run.
+    Every run goes through the seccomp launcher except ASan runs: those are the factory's own builds.
     """
-    sandbox = _limits(timeout, 1 << 20, None if asan else GIB, fork=False)
-    sandbox += list(UNSHARE) if isolate and network_isolated() else []
+    sandbox = _limits(timeout, 1 << 20, None if asan else GIB)
+    sandbox += [] if asan else [str(launcher())]
     env = {"PATH": os.environ["PATH"], "LC_ALL": "C"}
     if asan:
         env["ASAN_OPTIONS"] = "detect_leaks=0"

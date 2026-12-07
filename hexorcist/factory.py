@@ -58,7 +58,7 @@ MAIN = re.compile(r"\bmain\s*\(")
 # Out-of-bounds and garbage reads make some mutants flip between runs with ASLR, often near 50%; a mutant must
 # repeat its results this many times. Only candidates reach the repeats, so they cost runs, not builds.
 MUTANT_RUNS = 16
-# The final pass grades each patch task's untouched answer this many times, isolated, as grading will.
+# The final pass grades each patch task's untouched answer this many times, at the grader's timeout, as grading will.
 UNTOUCHED_RUNS = 2
 # References finish in milliseconds; mutants that loop forever would each burn the grading limit.
 TIMEOUT = 0.1
@@ -288,7 +288,7 @@ def process(grader: Grader, source: Source, plan: Plan) -> list[Record] | str:
 
 
 def unstable(records: list[Record], workers: int) -> set[str]:
-    """Patch task ids whose untouched answer does not fail exactly as recorded, every time, under isolated grading."""
+    """Patch task ids whose untouched answer does not fail exactly as recorded, every time, under grading."""
     patches = [(r, untouched_feedback(r.task.failure)) for r in records if r.task.failure is not None]
     probes = [item for item in patches for _ in range(UNTOUCHED_RUNS)]
     with Grader() as grader:
@@ -337,8 +337,7 @@ def build(  # noqa: PLR0913 - the build's settings, passed through
     drops = contamination(train, [s for s in unique if split[s.id] != "train"])
     dropped = {d["id"] for d in drops}
     kept_sources = [s for s in unique if s.id not in dropped and split[s.id] in splits]
-    # No namespace: the factory runs only compiler output and its own mutants, never model-written code.
-    with Grader(timeout, isolate=False) as grader, ThreadPoolExecutor(workers) as pool:
+    with Grader(timeout) as grader, ThreadPoolExecutor(workers) as pool:
         results = list(pool.map(lambda s: process(grader, s, Plan(seed, patches, split[s.id])), kept_sources))
     rejected = Counter(r for r in results if isinstance(r, str))
     rejected["duplicate function"] += duplicates
@@ -347,7 +346,6 @@ def build(  # noqa: PLR0913 - the build's settings, passed through
     records = [r for r in records if r.task.id not in flaky]
     manifest = {
         "loaded": len(loaded),
-        "isolate": grader.isolate,
         "kept": sum(not isinstance(r, str) for r in results),
         "rejected": dict(sorted((k, v) for k, v in rejected.items() if v)),
         "contamination_drops": drops,

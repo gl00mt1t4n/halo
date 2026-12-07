@@ -160,9 +160,39 @@ def test_segfault_is_a_crash(grader, greater):
     assert verdict.feedback == "The program crashed with SIGSEGV."
 
 
-def test_fork_is_blocked(grader, greater):
-    code = "#include <unistd.h>\nint func0(int x) { if (fork() < 0) for (;;) {} return x > 10; }\n"
-    assert grader.grade(greater, c(code)).outcome is Outcome.TIMED_OUT
+# Each answer passes only if its action is refused: func0 answers correctly only after a refusal.
+@pytest.mark.parametrize(
+    ("headers", "refused"),
+    [
+        ("#include <unistd.h>\n", "fork() < 0"),
+        (
+            "#include <pthread.h>\nstatic void *idle(void *p) { return p; }\n",
+            "({ pthread_t t; pthread_create(&t, 0, idle, 0) != 0; })",
+        ),
+        ("#include <stdlib.h>\n", 'system("true") != 0'),
+        ("#include <unistd.h>\n", '(execl("/bin/true", "true", (char *)0), 1)'),
+        ("#include <sys/socket.h>\n", "socket(AF_INET, SOCK_STREAM, 0) < 0"),
+        ("#include <signal.h>\n#include <unistd.h>\n", "kill(getppid(), 0) != 0"),
+    ],
+    ids=["fork", "thread", "shell", "exec", "socket", "signal"],
+)
+def test_sandbox_refuses(grader, greater, headers, refused):
+    code = f"{headers}int func0(int x) {{ return ({refused}) ? x > 10 : 0; }}\n"
+    assert grader.grade(greater, c(code)).outcome is Outcome.PASSED
+
+
+def test_sandbox_keeps_files_intact(grader, greater, tmp_path):
+    kept, created, moved = tmp_path / "kept", tmp_path / "created", tmp_path / "moved"
+    kept.write_text("original")
+    refused = (
+        f'!fopen("{kept}", "w") && !fopen("{kept}", "a") && !fopen("{created}", "w") && unlink("{kept}") != 0'
+        f' && rename("{kept}", "{moved}") != 0 && fopen("{kept}", "r")'
+    )
+    code = f"#include <stdio.h>\n#include <unistd.h>\nint func0(int x) {{ return ({refused}) ? x > 10 : 0; }}\n"
+    assert grader.grade(greater, c(code)).outcome is Outcome.PASSED
+    assert kept.read_text() == "original"
+    assert not created.exists()
+    assert not moved.exists()
 
 
 def test_shrinking_a_loop_bound_fails(grader, fill):
