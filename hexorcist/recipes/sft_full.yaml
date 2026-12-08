@@ -1,0 +1,45 @@
+# Hexorcist Full SFT v3: Ministral-3-3B-Instruct-2512-BF16, FULL fine-tuning (all 3B text weights unlocked).
+# Derived from Halo's examples/sft/ministral3/ministral3-8b-ultrachat-full.yaml.
+# Text rows never reach the Pixtral vision tower, so tower weights save untouched as shipped.
+# Data: 100% gcc -S format-matched ExeBench + MBPP + Systems-C + verified GRPO passes.
+
+# --- Model ---
+model_name_or_path: mistralai/Ministral-3-3B-Instruct-2512-BF16
+model_revision: ef287ce8b4b5f858eaf679e9d6402265beb8624f
+use_liger_kernel: false               # Liger has no applier for mistral3
+
+# --- Dataset ---
+dataset:
+- /mnt/hx/data/sft-v3.jsonl
+conversation_field: messages
+assistant_message_template: "[/INST]"
+
+# --- Training (Full Fine-Tuning) ---
+per_device_train_batch_size: 2
+gradient_accumulation_steps: 8        # 16 packed sequences (~64K tokens/step)
+num_train_epochs: 2.0
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 1.5e-05
+weight_decay: 0.01
+lr_scheduler_type: cosine
+warmup_steps: 0.05
+
+# --- Sequence Length & Packing ---
+max_length: 4096
+packing: true
+
+# --- Output ---
+output_dir: /mnt/hx/checkpoints/full-sft-v3-ministral3-3b-decompile
+eval_strategy: "no"
+save_total_limit: 1
+save_only_model: true
+seed: 0
+
+# --- Logging ---
+logging_steps: 5
+logging_first_step: true
+report_to: none
+
+# --- Data ---
+dataloader_num_workers: 4

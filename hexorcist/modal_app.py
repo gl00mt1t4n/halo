@@ -17,13 +17,12 @@ from pathlib import Path
 from typing import Literal, get_args
 
 import modal
-import yaml
 
 IMAGE = "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
 MODEL = "mistralai/Ministral-3-3B-Instruct-2512-BF16"
 REVISION = "ef287ce8b4b5f858eaf679e9d6402265beb8624f"
 ROOT = Path(__file__).resolve().parent.parent
-Job = Literal["check", "baseline", "sft", "eval", "merge", "grpo"]
+Job = Literal["check", "baseline", "sft", "full-sft", "eval", "merge", "grpo"]
 
 app = modal.App("hexorcist")
 # Keep the image tiny: ship only code + recipes; datasets and checkpoints live on the persistent Modal Volume.
@@ -128,6 +127,47 @@ def sft(run_name: str = "sft-v2", batch_size: int = 32) -> str:
                     base,
                     "--adapter",
                     out,
+                    "--data",
+                    str(data_path),
+                    "--out",
+                    out_dir,
+                    "--batch-size",
+                    str(batch_size),
+                ]
+            )
+        )
+        volume.commit()
+    return "\n".join(logs)
+
+
+@app.function(image=image, gpu="H100", cpu=8, memory=65536, volumes={"/mnt/hx": volume}, timeout=60 * 60)
+def full_sft(run_name: str = "full-sft-v3", batch_size: int = 32) -> str:
+    """Run Full Fine-Tuning on /mnt/hx/data/sft-v3.jsonl, then evaluate the full checkpoint on dev + sysc-eval."""
+    out = f"/mnt/hx/checkpoints/{run_name}-ministral3-3b-decompile"
+    logs = [
+        _run(
+            ["python", "scripts/training/sft.py", "/opt/hx/hexorcist/recipes/sft_full.yaml", f"--output_dir={out}"],
+            cwd="/workspace",
+        )
+    ]
+    volume.commit()
+    ckpts = sorted(
+        (p for p in Path(out).glob("checkpoint-*") if p.is_dir() and (p / "config.json").exists()),
+        key=lambda p: int(p.name.split("-")[-1]) if p.name.split("-")[-1].isdigit() else -1,
+    )
+    model_dir = str(ckpts[-1]) if ckpts else out
+    for split, out_dir in (("dev", f"/mnt/hx/runs/{run_name}-dev"), ("sysc-eval", f"/mnt/hx/runs/{run_name}-sysc")):
+        data_path = Path(f"/mnt/hx/data/{split}.jsonl")
+        if not data_path.exists():
+            continue
+        logs.append(
+            _run(
+                [
+                    "python",
+                    "-m",
+                    "hexorcist.eval",
+                    "--model",
+                    model_dir,
                     "--data",
                     str(data_path),
                     "--out",
@@ -251,6 +291,8 @@ def grpo(
         )
     )
     volume.commit()
+    import yaml  # noqa: PLC0415 - only in the image
+
     recipe_cfg = yaml.safe_load(Path("/opt/hx/hexorcist/recipes/offline_grpo.yaml").read_text())
     recipe_cfg["model_name_or_path"] = merged
     recipe_cfg["dataset"] = [grpo_data]
@@ -300,6 +342,8 @@ def main(
         call = baseline.spawn(limit=limit, batch_size=batch_size, split=split)
     elif job == "sft":
         call = sft.spawn(run_name=run_name, batch_size=batch_size)
+    elif job == "full-sft":
+        call = full_sft.spawn(run_name=run_name if run_name != "sft-v2" else "full-sft-v3", batch_size=batch_size)
     elif job == "eval":
         call = eval_adapter.spawn(split=split, batch_size=batch_size)
     elif job == "merge":
