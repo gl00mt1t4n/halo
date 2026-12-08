@@ -12,11 +12,11 @@ flowchart LR
     P1 --> P2A[PR2a Cleanup, CLI & isolation]
     P2A --> P2[PR2 Ministral-3-3B baseline]
     P2 --> P3[PR3 Clean SFT + RL data]
-    P3 --> P4[PR4 LoRA SFT]
-    P4 --> P5[PR5 Bounded Offline GRPO]
-    P5 --> P6[PR6 Release eval]
-    P4 -->|Skip RL if no lift| P6
-    P6 --> P7[PR7 Demo and writeup]
+    P3 --> P4[PR4 LoRA SFT v1]
+    P4 --> P5[PR5 Offline GRPO v1]
+    P5 --> P5B[PR5b Systems-C data expansion & SFT+GRPO v2]
+    P5B --> P6[PR6 Release eval]
+    P6 --> P7[PR7 Lovable demo and writeup]
     P7 --> P8[PR8 Submission]
 ```
 
@@ -58,26 +58,27 @@ Use single-shot decompile test pass rate as the headline score. Keep invalid, em
 
 ## PR2 Measure the Ministral-3-3B base model
 
-- [ ] Run `hx estimate` locally first, then run a 100-item dev smoke + full 676-row dev baseline on `mistralai/Ministral-3-3B-Instruct-2512-BF16` (`ef287ce8...`) with the fixed code-only system prompt and `max_new_tokens=1536`.
-- [ ] Record pass rate by opt level (`O0`–`O3`), truncation rate, mean tokens, and Modal cost. If 3B base shows severe capacity limits even after SFT, `Ministral-3-8B-Instruct-2512-BF16` is a 1-line fallback.
+- [x] Full 676-row dev baseline on `mistralai/Ministral-3-3B-Instruct-2512-BF16` (`ef287ce8...`, `SYSTEM_PROMPT`, greedy, `max_new_tokens=1536`, 8 min on H100): **53 / 676 (7.84%)** — `O0` 22/169 (13.02%), `O1` 10/169 (5.92%), `O2` 10/169 (5.92%), `O3` 11/169 (6.51%). HumanEval 14/312 (4.5%), MBPP 39/364 (10.7%). Only 3/676 truncated, 0 empty, mean 228.8 tokens.
 
 ## PR3 Build clean decompile SFT + RL training data
 
-- [ ] Rebuild clean decompile-only `train` (and optionally `dev`/`release` on `gcc 13.3` in the Halo image so `exact`/`similarity` diagnostics work during judging).
-- [ ] Run `hx data audit` and require: 0 cross-split source overlaps, 0 cross-split exact assembly overlaps, 0 `#include <assert.h>` artifacts or comments in SFT targets, and verified token-length distribution vs `max_length: 4096`.
-- [ ] Reserve a held-out slice of harder `-O2`/`-O3` train sources (e.g., ~150–200 sources) for PR5 Offline GRPO so the SFT model is not saturated on RL prompts.
+- [x] Decontaminated `data/hexorcist/train-v2/` (dropped 13 leaked sources → 0 cross-split source or assembly overlaps), stripped comments and unused `#include <assert.h>`, deduplicated identical opt-level assemblies: **1,922 SFT rows** (`sft-train.jsonl`) + **588 RL holdout rows** (147 sources, `rl-train.jsonl`). Verified `ok: true` via `python -m hexorcist data audit`.
 
-## PR4 Train and measure the LoRA SFT checkpoint
+## PR4 Train and measure the LoRA SFT v1 checkpoint
 
-- [ ] Files: `hexorcist/recipes/sft.yaml` (calibrated step/warmup/eval math verified by `hx estimate`: `model_revision` pinned, `use_liger_kernel: false`, `assistant_message_template: "[/INST]"`, language-model-only `lora_target_modules` regex, `packing: true`, `warmup_steps: 0.05`, realistic `eval_steps`, `max_length: 4096`).
-- [ ] Run bounded LoRA SFT on 1× H100 on Modal (< 10 min, < $1). Evaluate the LoRA adapter directly on dev with `eval.py --adapter` and compare against base via `hx eval diff`.
-- [ ] Keep checkpoint if dev pass rate improves under the same budget.
+- [x] Trained `hexorcist/recipes/sft.yaml` on 1× H100 (`checkpoint-156`, ~$0.31) and evaluated adapter directly on 676 dev tasks: **171 / 676 (25.30%, +17.46 pp, 3.23× base)** — `O0` 28.40%, `O1` 24.26%, `O2` 24.26%, `O3` 24.26%. HumanEval **58/312 (18.6%, 4.1×)**, MBPP **113/364 (31.0%, 2.9×)**. Paired `eval-diff`: **133 wins vs 15 losses**, 0 truncated, mean 140.6 tokens (−38.5%), `build_failed` down 80% (146 → 29), with 208/396 failing tasks already passing ≥1 check.
 
-## PR5 Bounded Offline GRPO round
+## PR5 Bounded Offline GRPO v1
 
-- [ ] Probe reward variance on the reserved RL prompts (`k=8` completions per prompt, graded by the isolated PR2a grader). Proceed only if non-degenerate groups (mixed pass/fail) exceed 20%.
-- [ ] Files: `hexorcist/rl.py`, `hexorcist/recipes/offline_grpo.yaml`, `hexorcist/tests/test_rl.py`.
-- [ ] Run 1 bounded round of Halo Offline GRPO (`scripts/training/grpo/offline.py`, `loss_type: dapo`, deterministic gcc+test binary reward: `1.0` for `PASSED`, `0.0` otherwise). Evaluate on dev via `hx eval diff`; keep only if it beats SFT.
+- [ ] Files: `hexorcist/rl.py`, `hexorcist/recipes/offline_grpo.yaml`, `hexorcist/modal_app.py`, and `hexorcist/tests/test_rl.py`.
+- [ ] Sample `k=8` completions per prompt (`temperature=0.7`) from the SFT v1 checkpoint on the 588 reserved RL holdout tasks (`rl-train.jsonl`), grade with the isolated `gcc` grader using shaped verifiable reward (`0.0` build_failed/crashed/timed_out, `0.1 + 0.4 * (checks_passed / checks)` for partial-pass `failed`, `1.0` for `PASSED`), and filter to non-degenerate groups (reward spread > 0).
+- [ ] Run 1 bounded round of Halo Offline GRPO (`scripts/training/grpo/offline.py`, `loss_type: dapo`, LoRA on top of merged SFT v1 or adapter) and compare against 25.30% on dev via `eval-diff`.
+
+## PR5b Systems-C Data Expansion & Iterative Scaling (Push Toward Frontier)
+
+- [ ] Expand beyond MBPP's basic integer/array loops into complex, deterministic single-threaded Systems-C: `malloc`/`free` & pointer aliasing, `struct`/`union`/bitfields, function pointers (`qsort` comparators), ring buffers, linked lists, parsers, finite state machines, and bitwise/crypto primitives (CRC32, FNV-1a, Base64, RLE). (Keep `pthread`/networking out to preserve seccomp isolation and zero-flakiness grading.)
+- [ ] Source from permissive public C corpora (MIT/CC0/Apache) + verified synthetic Systems-C, passing every source through `factory.py` (ASan/UBSan + stub check + assembly decontamination against `dev`/`release`).
+- [ ] Re-run SFT v2 + Offline GRPO v2 on the expanded dataset, iterating on dev until pass rates plateau, plus keep a held-out Systems-C showcase slice for the Lovable demo.
 
 ## PR6 Freeze and replay the release eval
 

@@ -20,7 +20,7 @@ IMAGE = "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
 MODEL = "mistralai/Ministral-3-3B-Instruct-2512-BF16"
 REVISION = "ef287ce8b4b5f858eaf679e9d6402265beb8624f"
 ROOT = Path(__file__).resolve().parent.parent
-Job = Literal["check", "baseline", "sft", "eval", "merge"]
+Job = Literal["check", "baseline", "sft", "eval", "merge", "grpo"]
 
 app = modal.App("hexorcist")
 # Keep the image tiny: ship only code + recipes; datasets and checkpoints live on the persistent Modal Volume.
@@ -142,14 +142,17 @@ def eval_adapter(
 
 @app.function(image=image, gpu="H100", cpu=8, memory=49152, volumes={"/mnt/hx": volume}, timeout=20 * 60)
 def merge(adapter_dir: str = "/mnt/hx/checkpoints/sft-ministral3-3b-decompile") -> str:
-    """Merge the winning LoRA adapter into a standalone checkpoint for release replay and Hub upload."""
+    """Merge a LoRA adapter (or its latest checkpoint-* subdir) into a standalone checkpoint."""
+    from hexorcist.eval import _resolve_adapter_dir  # noqa: PLC0415
+
+    resolved = _resolve_adapter_dir(adapter_dir)
     merged = f"{adapter_dir}-merged"
     log = _run(
         [
             "python",
             "scripts/after_training/merge_peft_adapters.py",
             "--adapter_dir",
-            adapter_dir,
+            resolved,
             "--output_dir",
             merged,
             "--base_revision",
@@ -159,6 +162,83 @@ def merge(adapter_dir: str = "/mnt/hx/checkpoints/sft-ministral3-3b-decompile") 
     )
     volume.commit()
     return log
+
+
+@app.function(image=image, gpu="H100", cpu=8, memory=65536, volumes={"/mnt/hx": volume}, timeout=60 * 60)
+def grpo(k: int = 8, batch_size: int = 8) -> str:
+    """Merge SFT v1, sample k completions on rl-train.jsonl, run Offline GRPO, and eval on dev."""
+    from hexorcist.eval import _resolve_adapter_dir  # noqa: PLC0415
+
+    sft_dir = "/mnt/hx/checkpoints/sft-ministral3-3b-decompile"
+    merged = f"{sft_dir}-merged"
+    grpo_data = "/mnt/hx/data/grpo-v1.jsonl"
+    grpo_out = "/mnt/hx/checkpoints/grpo-v1-ministral3-3b-decompile"
+    logs: list[str] = []
+    if not Path(merged, "config.json").exists():
+        logs.append(
+            _run(
+                [
+                    "python",
+                    "scripts/after_training/merge_peft_adapters.py",
+                    "--adapter_dir",
+                    _resolve_adapter_dir(sft_dir),
+                    "--output_dir",
+                    merged,
+                    "--base_revision",
+                    REVISION,
+                ],
+                cwd="/workspace",
+            )
+        )
+        volume.commit()
+    logs.append(
+        _run(
+            [
+                "python",
+                "-m",
+                "hexorcist.rl",
+                "--model",
+                merged,
+                "--data",
+                "/mnt/hx/data/rl-train.jsonl",
+                "--out",
+                grpo_data,
+                "--k",
+                str(k),
+                "--batch-size",
+                str(batch_size),
+            ]
+        )
+    )
+    volume.commit()
+    logs.append(
+        _run(
+            ["python", "scripts/training/grpo/offline.py", "/opt/hx/hexorcist/recipes/offline_grpo.yaml"],
+            cwd="/workspace",
+        )
+    )
+    volume.commit()
+    logs.append(
+        _run(
+            [
+                "python",
+                "-m",
+                "hexorcist.eval",
+                "--model",
+                merged,
+                "--adapter",
+                grpo_out,
+                "--data",
+                "/mnt/hx/data/dev.jsonl",
+                "--out",
+                "/mnt/hx/runs/grpo-v1-dev",
+                "--batch-size",
+                "32",
+            ]
+        )
+    )
+    volume.commit()
+    return "\n".join(logs)
 
 
 @app.local_entrypoint()
@@ -177,6 +257,8 @@ def main(job: str = "check", limit: int = 0, batch_size: int = 32, split: str = 
         call = eval_adapter.spawn(split=split, batch_size=batch_size)
     elif job == "merge":
         call = merge.spawn()
+    elif job == "grpo":
+        call = grpo.spawn()
     else:
         raise ValueError(f"job {job!r} has no dispatcher")
     print(f"spawned {job}: {call.object_id}; results land on the hexorcist volume")  # noqa: T201
