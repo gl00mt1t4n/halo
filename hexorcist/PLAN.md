@@ -70,18 +70,17 @@ Use single-shot decompile test pass rate as the headline score. Keep invalid, em
 
 ## PR5 Bounded Offline GRPO v1
 
-- [ ] Files: `hexorcist/rl.py`, `hexorcist/recipes/offline_grpo.yaml`, `hexorcist/modal_app.py`, and `hexorcist/tests/test_rl.py`.
-- [ ] Sample `k=8` completions per prompt (`temperature=0.7`) from the SFT v1 checkpoint on the 588 reserved RL holdout tasks (`rl-train.jsonl`), grade with the isolated `gcc` grader using shaped verifiable reward (`0.0` build_failed/crashed/timed_out, `0.1 + 0.4 * (checks_passed / checks)` for partial-pass `failed`, `1.0` for `PASSED`), and filter to non-degenerate groups (reward spread > 0).
-- [ ] Run 1 bounded round of Halo Offline GRPO (`scripts/training/grpo/offline.py`, `loss_type: dapo`, LoRA on top of merged SFT v1 or adapter) and compare against 25.30% on dev via `eval-diff`.
+- [x] Built `hexorcist/rl.py`, `hexorcist/recipes/offline_grpo.yaml`, Modal `--job grpo`, and `hexorcist/tests/test_rl.py`.
+- [x] Sampled `k=8` completions on 588 held-out RL prompts (4,704 rollouts): **377/588 (64.1%) informative groups**, `pass@1` 32.3%, **`pass@8` 47.6%**, mean reward 0.4072.
+- [x] Trained Halo Offline GRPO (`checkpoint-95`) over merged SFT v1 and evaluated on 676 dev tasks: **174 / 676 (25.74%, +17.90 pp, 3.28× base)** — `O0` 27.81%, `O1` 23.67%, **`O2` 26.63% (4.5× base)**, **`O3` 24.85% (3.8× base)**; `build_failed` dropped to **16/676 (97.6% compile rate)**, 0 truncated, 140.5 mean tokens.
 
-## PR5b Systems-C & Security/Crackme Expansion + Iterative Scaling
+## PR5b Production C & Systems-C Expansion + SFT/GRPO v2
 
-- [ ] **Mini-Crackme & Security Primitives pack (~100–150 verified tasks)**: Generate & `factory.py`-verify (ASan/UBSan + stub check + assembly decontamination) self-contained C functions in the exact `func0` + `assert` format:
-  - Crackme license-key validators, checksum/hash checks
-  - Obfuscated flag decoders (XOR, ROT, RC4, Base64, RLE, UTF-8)
-  - Binary packet / bitfield parsers, CRC32, varint, finite state machines
-  - Complex single-threaded Systems-C (`malloc`/`free`, linked lists, ring buffers, `struct`/`union`, `qsort` comparators). (Keep `pthread`/networking out to preserve seccomp isolation and zero-flakiness.)
-- [ ] **Optional scale & diversity levers**: Mix permissive public C (`ExeBench` / `LLM4Binary` MIT/CC0) + `clang -O2/-O3` / `gcc -Os` compiler diversity; test a concise 3-line ABI/register scratchpad before `func0` to cut remaining crashes; run Expert Iteration (Rejection-Sampling SFT v2 + Round 2 Offline GRPO) and keep a held-out Crackme/Systems-C showcase slice for the demo.
+- [x] Built `hexorcist/systems_c.py` (8 train families + 5 strictly disjoint held-out showcase families: CRC32, RC4, Stack VM, IEEE-754 union, IPv4/CIDR; 0 rejected, 0 leaks) and `hexorcist/dataset_v2.py`.
+- [x] Assembled `data/hexorcist/v2/sft-v2.jsonl` (**6,348 clean, assembly-decontaminated rows**): 4,000 real-world production C functions from `LLM4Binary/decompile-bench` (CC0-1.0: `unqlite`, `curl`, `nng`, `mbed-crypto`, `capstone`, `libarchive`, `libxml2`, `aom`), 1,922 MBPP, 254 Systems-C/Crackme, and 172 verified GRPO v1 passes (~13.3 min / ~$0.88 est. on H100).
+- [ ] Run **SFT v2** on Modal (`--job sft`), evaluate on `dev.jsonl` (676) + `sysc-eval.jsonl` (60 unseen Systems-C/Crackme tasks).
+- [ ] Run **GRPO v2** on top of merged SFT v2 with sharper pass-vs-fail reward (`1.0` pass, `0.05` compile-only, `0.0` broken) on `rl-train.jsonl` + `sysc-train.jsonl`.
+- [ ] Optional literature levers (credit in `builds_on`): AutoDecompiler-style 1-turn compiler-feedback repair (`--retries 1` reported alongside single-shot `pass@1`) and CoDe-R-style 3-line ABI scratchpad.
 
 ## PR6 Freeze and replay the release eval
 
@@ -92,11 +91,12 @@ Use single-shot decompile test pass rate as the headline score. Keep invalid, em
 ## PR7 Interactive Lovable + Modal Demo and Writeup
 
 - [ ] Add `"lovable"` alongside `"modal"` in `partner_tracks` (triple-track synergy: `ft-mistral` + `modal` + `lovable`).
-- [ ] Expose a lightweight `@modal.fastapi_endpoint` serving live `paste C (or pick Crackme/CRC32/Base64 preset) → gcc -O0..-O3 -S → Base Ministral-3-3B vs Hexorcist-3B` with live compile-and-test verification.
-- [ ] Build the public **Lovable** writeup + interactive playground featuring:
-  - Side-by-side **Crackme & Systems-C showcase** (Raw x86-64 asm | Base FAIL/CRASH | Hexorcist PASS)
-  - Interactive **`-O0` → `-O3` optimization slider** showing assembly morphing while Hexorcist stays passing
-  - Full `-O0`–`-O3` & HumanEval/MBPP/Systems-C before/after charts, reproduction command, `builds_on` credits, `Team lead: @gl00mt1t4n`, and a `Platforms used` table (Modal GPU-minutes & spend, Lovable).
+- [ ] Expose a lightweight `@modal.fastapi_endpoint` serving live `C or x86-64 asm → Base Ministral-3-3B vs Hexorcist-3B` with live compile-and-test verification (~1–2 s/call).
+- [ ] Build the public **Lovable** writeup + browser-native interactive playground:
+  - **"Crack the Black-Box App"**: 3 accessible interactive widgets (Secret Password Lock, Rigged Score Game, Hidden Message Decoder) where clicking **Decompile with Hexorcist-3B** exposes the hidden C logic live.
+  - **"Round-Trip Proof"**: Pick an everyday preset or type C → compile & strip to x86-64 → watch Base Ministral-3-3B fail/crash while Hexorcist-3B recovers working, test-passing C.
+  - **Real-World Open-Source Peek & `-O0`→`-O3` Slider**: Side-by-side decompilation of real functions (`curl`, `unqlite`, `mbed-crypto`, `CRC32`, `RC4`) across optimization levels.
+  - Full `-O0`–`-O3` & HumanEval/MBPP/Systems-C before/after charts, reproduction command, `builds_on` credits (LLM4Decompile, AutoDecompiler, CoDe-R, `decompile-bench`), `Team lead: @gl00mt1t4n`, and a `Platforms used` table (Modal GPU-minutes & spend, Lovable).
 
 ## PR8 Assemble and publish the submission
 
