@@ -168,9 +168,9 @@ class Grader:
         cwd = Path(self._dir.name)
         if owner:
             try:
-                (cwd / f"{key}.c").write_text(text)
                 extra = toolchain.SANITIZE if sanitize else ()
-                future.set_result(toolchain.compile_c(cwd, key, "O1" if sanitize else "O0", extra))
+                # Compile via stdin so the nonce and hidden tests never exist as readable source on disk.
+                future.set_result(toolchain.compile_c_stdin(cwd, text, key, "O1" if sanitize else "O0", extra))
             except BaseException as error:  # waiting threads must see the failure, not block forever
                 future.set_exception(error)
                 raise

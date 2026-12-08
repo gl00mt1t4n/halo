@@ -1,93 +1,149 @@
-"""Modal jobs in the public Halo image: the grader check, the dev baseline, and (later) SFT.
+"""Modal jobs in the public Halo image: grader check, dev baseline, LoRA SFT, adapter eval, and final merge.
 
-Run from the repository root, for example: `modal run hexorcist/modal_app.py::check`.
+Upload data once to the volume before running remote jobs:
+  modal volume put hexorcist data/hexorcist/v1/dev.jsonl data/dev.jsonl
+  modal volume put hexorcist data/hexorcist/v1/release.jsonl data/release.jsonl
+  modal volume put hexorcist data/hexorcist/train-v2/sft-train.jsonl data/sft-train.jsonl
+
+Run from the repository root, for example:
+  modal run hexorcist/modal_app.py --job check
+  modal run --detach hexorcist/modal_app.py --job baseline --limit 100
 """
 
-import json
 import subprocess
 from pathlib import Path
+from typing import Literal, get_args
 
 import modal
 
 IMAGE = "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
-MODEL = "Qwen/Qwen3-4B-Instruct-2507"
-REVISION = "cdbee75f17c01a7cc42f958dc650907174af0554"
+MODEL = "mistralai/Ministral-3-3B-Instruct-2512-BF16"
+REVISION = "ef287ce8b4b5f858eaf679e9d6402265beb8624f"
 ROOT = Path(__file__).resolve().parent.parent
+Job = Literal["check", "baseline", "sft", "eval", "merge"]
 
 app = modal.App("hexorcist")
+# Keep the image tiny: ship only code + recipes; datasets and checkpoints live on the persistent Modal Volume.
 image = (
     modal.Image.from_registry(IMAGE)
     .entrypoint([])
     .env({"PYTHONPATH": "/opt/hx", "HF_HOME": "/mnt/hx/hf", "HF_HUB_DISABLE_TELEMETRY": "1"})
     .add_local_dir(ROOT / "hexorcist", "/opt/hx/hexorcist", ignore=[".venv", "**/__pycache__", "tests"])
-    .add_local_dir(ROOT / "data/hexorcist/v1", "/opt/hx/data", ignore=["*.md"])
 )
 volume = modal.Volume.from_name("hexorcist", create_if_missing=True, version=2)
 
 
-def _decompile_only(split: str) -> Path:
-    path = Path(f"/tmp/{split}-decompile.jsonl")  # noqa: S108 - the container's own scratch
-    lines = Path(f"/opt/hx/data/{split}.jsonl").read_text().splitlines()
-    path.write_text("".join(line + "\n" for line in lines if json.loads(line)["task"]["kind"] == "decompile"))
-    return path
-
-
 def _run(argv: list[str], cwd: str = "/opt/hx") -> str:
+    """Run a command and fail loud on non-zero exit so broken stages never cascade."""
     done = subprocess.run(argv, capture_output=True, text=True, check=False, cwd=cwd)
-    return f"$ {' '.join(argv)}\nexit {done.returncode}\n{done.stdout[-4000:]}{done.stderr[-4000:]}"
+    log = f"$ {' '.join(argv)}\nexit {done.returncode}\n{done.stdout[-4000:]}{done.stderr[-4000:]}"
+    if done.returncode != 0:
+        raise RuntimeError(log)
+    return log
 
 
-@app.function(image=image, cpu=8, memory=8192, timeout=1800)
+@app.function(image=image, cpu=8, memory=8192, volumes={"/mnt/hx": volume}, timeout=20 * 60)
 def check() -> str:
-    """Run the grader in the judges' image: toolchain identity, then selfcheck on every decompile record."""
+    """Run the grader selfcheck on dev and release decompile records inside the judged image."""
     out = [
-        _run(["gcc", "--version"]),
-        _run(["python", "-c", "from hexorcist import toolchain; print(toolchain.identity())"]),
-    ]
-    out += [
-        _run(["python", "-m", "hexorcist.grader", "selfcheck", str(_decompile_only(s)), "--hang", "8"])
-        for s in ("dev", "release")
+        _run(["python", "-m", "hexorcist", "specs"]),
+        _run(["python", "-m", "hexorcist.grader", "selfcheck", "/mnt/hx/data/dev.jsonl", "--hang", "8"]),
+        _run(["python", "-m", "hexorcist.grader", "selfcheck", "/mnt/hx/data/release.jsonl", "--hang", "8"]),
     ]
     return "\n".join(out)
 
 
-@app.function(image=image, gpu="H100", cpu=8, memory=32768, volumes={"/mnt/hx": volume}, timeout=3 * 3600)
-def baseline(limit: int = 0, batch_size: int = 64) -> str:
-    """Score the base model on the dev decompile records; results stay on the volume."""
+@app.function(image=image, gpu="H100", cpu=8, memory=32768, volumes={"/mnt/hx": volume}, timeout=45 * 60)
+def baseline(limit: int = 0, batch_size: int = 32, split: str = "dev") -> str:
+    """Score the pinned base model on dev or release; results stay on the volume."""
     from huggingface_hub import snapshot_download  # noqa: PLC0415 - only in the image
 
     model = snapshot_download(MODEL, revision=REVISION)
-    out = Path("/mnt/hx/runs/baseline-dev")
-    argv = ["python", "-m", "hexorcist.eval", "--model", model, "--data", str(_decompile_only("dev"))]
-    argv += ["--out", str(out), "--batch-size", str(batch_size)] + (["--limit", str(limit)] if limit else [])
+    out = Path(f"/mnt/hx/runs/baseline-{split}")
+    argv = [
+        "python",
+        "-m",
+        "hexorcist.eval",
+        "--model",
+        model,
+        "--data",
+        f"/mnt/hx/data/{split}.jsonl",
+        "--out",
+        str(out),
+        "--batch-size",
+        str(batch_size),
+    ]
+    if limit:
+        argv += ["--limit", str(limit)]
     log = _run(argv)
     volume.commit()
     return log
 
 
-@app.function(image=image, gpu="H100", cpu=8, memory=65536, volumes={"/mnt/hx": volume}, timeout=6 * 3600)
-def sft() -> str:
-    """Train the LoRA recipe on /mnt/hx/data/sft-train.jsonl, merge it, and score the merged model on dev.
+@app.function(image=image, gpu="H100", cpu=8, memory=49152, volumes={"/mnt/hx": volume}, timeout=30 * 60)
+def sft(batch_size: int = 32) -> str:
+    """Train LoRA SFT on /mnt/hx/data/sft-train.jsonl, then evaluate the adapter directly on dev (no 8 GB merge)."""
+    from huggingface_hub import snapshot_download  # noqa: PLC0415 - only in the image
 
-    Upload the rows first: `modal volume put hexorcist <rows>.jsonl data/sft-train.jsonl`.
-    """
-    out = "/mnt/hx/checkpoints/sft-qwen3-4b-decompile"
-    merged = f"{out}-merged"
-    log = [_run(["python", "scripts/training/sft.py", "/opt/hx/hexorcist/recipes/sft.yaml"], cwd="/workspace")]
-    merge = ["python", "scripts/after_training/merge_peft_adapters.py", "--adapter_dir", out, "--output_dir", merged]
-    log.append(_run(merge, cwd="/workspace"))
+    out = "/mnt/hx/checkpoints/sft-ministral3-3b-decompile"
+    logs = [_run(["python", "scripts/training/sft.py", "/opt/hx/hexorcist/recipes/sft.yaml"], cwd="/workspace")]
     volume.commit()
-    argv = ["python", "-m", "hexorcist.eval", "--model", merged, "--data", str(_decompile_only("dev"))]
-    log.append(_run([*argv, "--out", "/mnt/hx/runs/sft-dev", "--batch-size", "64"]))
+    base = snapshot_download(MODEL, revision=REVISION)
+    eval_argv = [
+        "python",
+        "-m",
+        "hexorcist.eval",
+        "--model",
+        base,
+        "--adapter",
+        out,
+        "--data",
+        "/mnt/hx/data/dev.jsonl",
+        "--out",
+        "/mnt/hx/runs/sft-dev",
+        "--batch-size",
+        str(batch_size),
+    ]
+    logs.append(_run(eval_argv))
     volume.commit()
-    return "\n".join(log)
+    return "\n".join(logs)
+
+
+@app.function(image=image, gpu="H100", cpu=8, memory=49152, volumes={"/mnt/hx": volume}, timeout=20 * 60)
+def merge(adapter_dir: str = "/mnt/hx/checkpoints/sft-ministral3-3b-decompile") -> str:
+    """Merge the winning LoRA adapter into a standalone checkpoint for release replay and Hub upload."""
+    merged = f"{adapter_dir}-merged"
+    log = _run(
+        [
+            "python",
+            "scripts/after_training/merge_peft_adapters.py",
+            "--adapter_dir",
+            adapter_dir,
+            "--output_dir",
+            merged,
+            "--base_revision",
+            REVISION,
+        ],
+        cwd="/workspace",
+    )
+    volume.commit()
+    return log
 
 
 @app.local_entrypoint()
-def main(job: str = "check", limit: int = 0) -> None:
+def main(job: str = "check", limit: int = 0, batch_size: int = 32, split: str = "dev") -> None:
+    valid = get_args(Job)
+    if job not in valid:
+        raise ValueError(f"unknown job {job!r}; expected one of {valid}")
     if job == "check":
         print(check.remote())  # noqa: T201
         return
-    # Long jobs are spawned: with `modal run --detach` they keep running after this client exits.
-    call = baseline.spawn(limit=limit) if job == "baseline" else sft.spawn()
+    if job == "baseline":
+        call = baseline.spawn(limit=limit, batch_size=batch_size, split=split)
+    elif job == "sft":
+        call = sft.spawn(batch_size=batch_size)
+    elif job == "merge":
+        call = merge.spawn()
+    else:
+        raise ValueError(f"job {job!r} has no dispatcher")
     print(f"spawned {job}: {call.object_id}; results land on the hexorcist volume")  # noqa: T201

@@ -1,6 +1,7 @@
 """Task data shapes, their JSONL form, prompts, and gold answers."""
 
 import json
+import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal, get_args
@@ -10,6 +11,14 @@ from hexorcist.asm import Mutation
 Kind = Literal["decompile", "patch"]
 Split = Literal["train", "dev", "release"]
 Opt = Literal["O0", "O1", "O2", "O3"]
+
+SYSTEM_PROMPT = (
+    "You are an x86-64 C decompiler. Output only the complete, compilable C source of func0 "
+    "(with any required #include lines, macros, or helper functions) inside one ```c block, with no explanation."
+)
+_STRING_OR_COMMENT = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*.*?\*/', re.DOTALL)
+_ASSERT_INCLUDE = re.compile(r"^\s*#\s*include\s*<assert\.h>\s*$")
+_ASSERT_CALL = re.compile(r"\bassert\s*\(")
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,11 +93,12 @@ def write_jsonl(path: Path, records: list[Record]) -> None:
 
 
 def prompt(task: Task) -> str:
-    origin = f"gcc -{task.opt} compiled one C function, func0, to this x86-64 assembly"
+    origin = f"gcc -{task.opt} compiled a C function, func0, to this x86-64 assembly"
     if task.kind == "decompile":
         return (
             f"{origin}:\n\n```asm\n{task.asm}```\n\n"
-            "Decompile it: write the complete C source of func0, with the #include lines it needs, in one ```c block."
+            "Decompile it into compilable C for func0 (including any needed #include lines, macros, or helper "
+            "functions) in one ```c block. Output only the code block."
         )
     listing = "".join(f"{n:>4}\t{line}\n" for n, line in enumerate(task.asm.splitlines(), 1))
     return (
@@ -100,6 +110,24 @@ def prompt(task: Task) -> str:
     )
 
 
+def strip_c_comments(code: str) -> str:
+    """Remove C line and block comments outside string/char literals."""
+    return _STRING_OR_COMMENT.sub(lambda m: m.group() if m.group()[0] in "\"'" else "", code)
+
+
+def clean_c_target(prelude: str, function: str) -> str:
+    """Clean reference C for SFT: strip comments and unused `#include <assert.h>` test-harness artifacts."""
+    body = strip_c_comments(function)
+    uses_assert = bool(_ASSERT_CALL.search(body))
+    prelude_lines = [
+        line
+        for line in strip_c_comments(prelude).splitlines()
+        if line.strip() and (uses_assert or not _ASSERT_INCLUDE.match(line))
+    ]
+    body_lines = [line.rstrip() for line in body.splitlines() if line.strip()]
+    return "".join(line.rstrip() + "\n" for line in [*prelude_lines, *body_lines])
+
+
 def reference_answer(record: Record) -> str:
     mutation = record.secret.mutation
     if mutation is None:
@@ -107,3 +135,9 @@ def reference_answer(record: Record) -> str:
         return f"```c\n{source.prelude}{source.function}```\n"
     remove = "" if mutation.after is None else f"-{mutation.after}\n"
     return f"```diff\n@@ {mutation.line}\n{remove}+{mutation.before}\n```\n"
+
+
+def sft_answer(record: Record) -> str:
+    """Clean C answer for SFT training (no comments or unused assert.h)."""
+    source = record.secret.source
+    return f"```c\n{clean_c_target(source.prelude, source.function)}```\n"

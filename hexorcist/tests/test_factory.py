@@ -8,7 +8,7 @@ import pytest
 
 from hexorcist import factory
 from hexorcist.grader import UNTOUCHED_ANSWER, Grader, Outcome, grade_many
-from hexorcist.tasks import Source, prompt, read_jsonl, reference_answer, write_jsonl
+from hexorcist.tasks import SYSTEM_PROMPT, Source, prompt, read_jsonl, reference_answer, sft_answer, write_jsonl
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sources.json"
 
@@ -114,11 +114,12 @@ def test_zero_patches_builds_decompile_tasks_without_valgrind(built, monkeypatch
 def test_sft_rows_answer_the_eval_prompt_and_refuse_held_out_sources(built):
     decompile = [r for r in built.records if r.task.kind == "decompile"]
     train = [replace(r, task=replace(r.task, split="train")) for r in decompile]
-    rows = factory.sft_rows(train)
+    rows = factory.sft_rows(train, dedupe_asm=False)
     assert [row["id"] for row in rows] == [r.task.id for r in train]
     assert rows[0]["messages"] == [
+        {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": prompt(train[0].task)},
-        {"role": "assistant", "content": reference_answer(train[0])},
+        {"role": "assistant", "content": sft_answer(train[0])},
     ]
     with pytest.raises(ValueError, match="held-out"):
         factory.sft_rows(decompile)

@@ -16,12 +16,12 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from itertools import zip_longest
 from pathlib import Path
-from typing import Any, get_args
+from typing import Any, TypedDict, get_args
 
 import pyarrow as pa
 
 from hexorcist import toolchain
-from hexorcist.asm import Mutation, clean, mutate, mutations
+from hexorcist.asm import Mutation, clean, instructions, mutate, mutations
 from hexorcist.grader import (
     UNTOUCHED_ANSWER,
     Grader,
@@ -32,7 +32,19 @@ from hexorcist.grader import (
     grade_many,
     untouched_feedback,
 )
-from hexorcist.tasks import Opt, Record, Secret, Source, Split, Task, prompt, read_jsonl, reference_answer, write_jsonl
+from hexorcist.tasks import (
+    SYSTEM_PROMPT,
+    Opt,
+    Record,
+    Secret,
+    Source,
+    Split,
+    Task,
+    prompt,
+    read_jsonl,
+    sft_answer,
+    write_jsonl,
+)
 
 DATASET = "LLM4Binary/decompile-eval"
 REVISION = "b9271fae3c556e46948559f4176ffa6f8b4f9491"
@@ -354,6 +366,46 @@ class Built:
     manifest: dict[str, Any]
 
 
+class SftMessage(TypedDict):
+    role: str
+    content: str
+
+
+class SftRow(TypedDict):
+    id: str
+    source_id: str
+    opt: Opt
+    messages: list[SftMessage]
+
+
+def asm_signature(listing: str) -> tuple[str, ...]:
+    """Return the normalized instruction sequence with canonicalized local labels."""
+    return tuple(instructions(listing))
+
+
+def filter_asm_leaks(
+    records: list[Record], held_out_records: list[Record]
+) -> tuple[list[Record], list[dict[str, str]]]:
+    """Drop any train source whose normalized assembly matches any held-out decompile record."""
+    held_sigs: dict[tuple[str, ...], str] = {
+        asm_signature(r.task.asm): r.task.id for r in held_out_records if r.task.kind == "decompile"
+    }
+    leaked_sources: dict[str, dict[str, str]] = {}
+    for r in records:
+        if r.task.split != "train" or r.task.kind != "decompile":
+            continue
+        match = held_sigs.get(asm_signature(r.task.asm))
+        if match is not None and r.secret.source.id not in leaked_sources:
+            leaked_sources[r.secret.source.id] = {
+                "source_id": r.secret.source.id,
+                "train_task": r.task.id,
+                "held_out_task": match,
+            }
+    kept = [r for r in records if r.secret.source.id not in leaked_sources]
+    drops = sorted(leaked_sources.values(), key=lambda d: d["source_id"])
+    return kept, drops
+
+
 def build(  # noqa: PLR0913 - the build's settings, passed through
     loaded: list[Source],
     seed: int,
@@ -362,6 +414,7 @@ def build(  # noqa: PLR0913 - the build's settings, passed through
     *,
     timeout: float = TIMEOUT,
     splits: tuple[Split, ...] = get_args(Split),
+    held_out_records: list[Record] = (),  # type: ignore[assignment]
 ) -> Built:
     """Split and decontaminate all of `loaded`, then build only the sources whose split is in `splits`."""
     if patches and not shutil.which("valgrind"):
@@ -377,13 +430,16 @@ def build(  # noqa: PLR0913 - the build's settings, passed through
     rejected = Counter(r for r in results if isinstance(r, str))
     rejected["duplicate function"] += duplicates
     records = sorted((r for rs in results if not isinstance(rs, str) for r in rs), key=lambda r: r.task.id)
-    flaky = unstable(records, workers)
+    held_pool = [*held_out_records, *(r for r in records if r.task.split != "train")]
+    records, asm_drops = filter_asm_leaks(records, held_pool) if held_pool else (records, [])
+    flaky = unstable(records, workers) if patches else set()
     records = [r for r in records if r.task.id not in flaky]
     manifest = {
         "loaded": len(loaded),
-        "kept": sum(not isinstance(r, str) for r in results),
+        "kept": len({r.secret.source.id for r in records}),
         "rejected": dict(sorted((k, v) for k, v in rejected.items() if v)),
         "contamination_drops": drops,
+        "asm_contamination_drops": asm_drops,
         "unstable_patches": len(flaky),
         "counts": dict(sorted(Counter(f"{r.task.split}/{r.task.kind}" for r in records).items())),
         "rejected_ids": sorted(s.id for s, r in zip(kept_sources, results, strict=True) if isinstance(r, str)),
@@ -415,22 +471,33 @@ def write(out: Path, built: Built, settings: dict[str, Any]) -> None:
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
 
 
-def sft_rows(records: list[Record]) -> list[dict[str, Any]]:
-    """Halo SFT rows for train decompile records: the eval's own prompt, answered with the validated original C."""
+def sft_rows(records: list[Record], *, dedupe_asm: bool = True) -> list[SftRow]:
+    """Halo SFT rows for train decompile records: system + eval prompt, answered with cleaned original C."""
     held_out = sorted({r.secret.source.id for r in records if r.task.split != "train"})
     if held_out:
         raise ValueError(f"held-out sources cannot become training rows: {', '.join(held_out[:5])}")
-    return [
-        {
-            "id": r.task.id,
-            "messages": [
-                {"role": "user", "content": prompt(r.task)},
-                {"role": "assistant", "content": reference_answer(r)},
-            ],
-        }
-        for r in records
-        if r.task.kind == "decompile"
-    ]
+    seen: set[tuple[str, ...]] = set()
+    rows: list[SftRow] = []
+    for r in records:
+        if r.task.kind != "decompile":
+            continue
+        sig = asm_signature(r.task.asm)
+        if dedupe_asm and sig in seen:
+            continue
+        seen.add(sig)
+        rows.append(
+            {
+                "id": r.task.id,
+                "source_id": r.secret.source.id,
+                "opt": r.task.opt,
+                "messages": [
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": prompt(r.task)},
+                    {"role": "assistant", "content": sft_answer(r)},
+                ],
+            }
+        )
+    return rows
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -444,19 +511,48 @@ def main(argv: list[str] | None = None) -> int:
     make.add_argument("--datasets", nargs="+", choices=sorted(FRACTIONS), default=sorted(FRACTIONS))
     make.add_argument("--timeout", type=float, default=TIMEOUT, help="run limit for references and mutants (s)")
     make.add_argument("--splits", nargs="+", choices=get_args(Split), default=list(get_args(Split)))
+    make.add_argument(
+        "--exclude-asm", nargs="*", type=Path, default=[], help="held-out JSONLs to decontaminate against"
+    )
     make.add_argument("--workers", type=int, default=os.cpu_count() or 1)
     export = commands.add_parser("sft", help="export train decompile records as Halo SFT rows")
     export.add_argument("data", type=Path)
     export.add_argument("--out", type=Path, required=True)
+    export.add_argument(
+        "--no-dedupe-asm", action="store_true", help="keep duplicate assemblies across opt levels/sources"
+    )
+    export.add_argument("--rl-holdout", type=Path, help="optional JSONL for held-out RL train records")
+    export.add_argument("--rl-fraction", type=float, default=0.0, help="fraction of train sources to reserve for RL")
     args = parser.parse_args(argv)
     if args.command == "sft":
-        rows = sft_rows(read_jsonl(args.data))
+        records = read_jsonl(args.data)
+        if args.rl_holdout and args.rl_fraction > 0:
+            sources_sorted = sorted({r.secret.source.id for r in records if r.task.kind == "decompile"})
+            rl_count = max(1, int(len(sources_sorted) * args.rl_fraction))
+            rl_ids = set(sources_sorted[-rl_count:])
+            sft_recs = [r for r in records if r.secret.source.id not in rl_ids]
+            rl_recs = [r for r in records if r.secret.source.id in rl_ids and r.task.kind == "decompile"]
+            args.rl_holdout.parent.mkdir(parents=True, exist_ok=True)
+            write_jsonl(args.rl_holdout, rl_recs)
+            print(f"{len(rl_recs)} RL holdout records ({len(rl_ids)} sources) -> {args.rl_holdout}")
+            records = sft_recs
+        rows = sft_rows(records, dedupe_asm=not args.no_dedupe_asm)
+        args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in rows))
         print(f"{len(rows)} rows -> {args.out}")
         return 0
     started = time.perf_counter()
     loaded = [s for name in args.datasets for s in load(name, RAW)[: args.limit]]
-    built = build(loaded, args.seed, args.patches, args.workers, timeout=args.timeout, splits=tuple(args.splits))
+    held_out = [r for p in args.exclude_asm for r in read_jsonl(p)]
+    built = build(
+        loaded,
+        args.seed,
+        args.patches,
+        args.workers,
+        timeout=args.timeout,
+        splits=tuple(args.splits),
+        held_out_records=held_out,
+    )
     settings = {
         "seed": args.seed,
         "patches": args.patches,
@@ -466,8 +562,21 @@ def main(argv: list[str] | None = None) -> int:
         "splits": args.splits,
     }
     write(args.out, built, settings)
-    summary = {k: v for k, v in built.manifest.items() if k not in {"rejected_ids", "contamination_drops"}}
-    print(json.dumps(summary | {"contamination_drops": len(built.manifest["contamination_drops"])}, indent=2))
+    summary = {
+        k: v
+        for k, v in built.manifest.items()
+        if k not in {"rejected_ids", "contamination_drops", "asm_contamination_drops"}
+    }
+    print(
+        json.dumps(
+            summary
+            | {
+                "contamination_drops": len(built.manifest["contamination_drops"]),
+                "asm_contamination_drops": len(built.manifest["asm_contamination_drops"]),
+            },
+            indent=2,
+        )
+    )
     print(f"wall time {time.perf_counter() - started:.1f} s")
     return 0
 

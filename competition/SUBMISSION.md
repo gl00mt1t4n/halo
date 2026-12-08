@@ -5,12 +5,12 @@ update this file in the same commit as the manifest, and state no number here th
 
 ## Track
 
-- Track: `ft-hf`
-- Model: `Qwen/Qwen3-4B-Instruct-2507`
+- Track: `ft-mistral`
+- Model: `mistralai/Ministral-3-3B-Instruct-2512-BF16`
 - Category (optimization tracks): <!-- data-processing | tokenization | sft-step-time | async-rl | weight-sync | other -->
 - Reference row (optimization tracks): <!-- the row ID, the same value as extra.reference_row in submission.yaml -->
-- Best-use tracks: <!-- modal, baseten, nebius, openrouter, firecrawl, lovable, white-circle, or none -->
-- Team lead: <!-- @github-handle -->
+- Best-use tracks: `modal`
+- Team lead: `@gl00mt1t4n`
 - Branch of the public fork that holds the final code: <!-- for example work -->
 
 ## What changed and why

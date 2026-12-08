@@ -5,6 +5,7 @@ description = "Hexorcist, the binary surgeon: a local model that decompiles x86-
 requires-python = "==3.12.*"
 dependencies = [
     "pyarrow>=26.0.1",
+    "pyyaml>=6.0",
 ]
 
 [dependency-groups]
@@ -64,7 +65,7 @@ disallow_incomplete_defs = false
 
 # The Halo image provides the model stack; eval.py imports it only to generate.
 [[tool.mypy.overrides]]
-module = ["torch.*", "transformers.*", "modal.*", "huggingface_hub.*"]
+module = ["torch.*", "transformers.*", "peft.*", "modal.*", "huggingface_hub.*"]
 ignore_missing_imports = true
 follow_imports = "skip"
 

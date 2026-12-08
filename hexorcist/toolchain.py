@@ -53,7 +53,7 @@ def _limits(cpu: float, fsize: int, address_space: int | None = None) -> list[st
     return ["prlimit", *limits, "--"]
 
 
-def tool(argv: list[str], cwd: Path, timeout: float = TOOL_TIMEOUT) -> Tool:
+def tool(argv: list[str], cwd: Path, timeout: float = TOOL_TIMEOUT, *, stdin_text: str | None = None) -> Tool:
     env = {"PATH": os.environ["PATH"], "LC_ALL": "C", "TMPDIR": str(cwd)}
     # Own session: on timeout the whole group dies, so cc1 or as cannot keep the pipes open.
     with subprocess.Popen(
@@ -61,7 +61,7 @@ def tool(argv: list[str], cwd: Path, timeout: float = TOOL_TIMEOUT) -> Tool:
         [*_limits(timeout, 256 << 20, 4 * GIB), *argv],
         cwd=cwd,
         env=env,
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL if stdin_text is None else subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -69,7 +69,7 @@ def tool(argv: list[str], cwd: Path, timeout: float = TOOL_TIMEOUT) -> Tool:
         start_new_session=True,
     ) as proc:
         try:
-            out, err = proc.communicate(timeout=timeout)
+            out, err = proc.communicate(input=stdin_text, timeout=timeout)
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.communicate()
@@ -95,6 +95,11 @@ def identity() -> str:
 def compile_c(cwd: Path, name: str, opt: str, extra: tuple[str, ...] = ()) -> Tool:
     """Compile `name.c` into `name.o`, keeping `name.i` and `name.s` beside it."""
     return tool(["gcc", "-c", f"-{opt}", *FLAGS, *extra, "-save-temps=obj", f"{name}.c", "-o", f"{name}.o"], cwd)
+
+
+def compile_c_stdin(cwd: Path, code: str, out: str, opt: str, extra: tuple[str, ...] = ()) -> Tool:
+    """Compile C from stdin into `out.o` without writing source, preprocessed, or assembly files to disk."""
+    return tool(["gcc", "-x", "c", "-", "-c", f"-{opt}", *FLAGS, *extra, "-o", f"{out}.o"], cwd, stdin_text=code)
 
 
 def assemble(cwd: Path, name: str, listing: str) -> Tool:
@@ -156,12 +161,17 @@ int main(int argc, char **argv) {
         BLOCK(__NR_open_by_handle_at), BLOCK(__NR_unlink), BLOCK(__NR_unlinkat), BLOCK(__NR_rename),
         BLOCK(__NR_renameat), BLOCK(__NR_renameat2), BLOCK(__NR_rmdir), BLOCK(__NR_mkdir), BLOCK(__NR_mkdirat),
         BLOCK(__NR_link), BLOCK(__NR_linkat), BLOCK(__NR_symlink), BLOCK(__NR_symlinkat), BLOCK(__NR_mknod),
-        BLOCK(__NR_mknodat), BLOCK(__NR_truncate), BLOCK(__NR_chmod), BLOCK(__NR_fchmodat), BLOCK(__NR_chown),
-        BLOCK(__NR_lchown), BLOCK(__NR_fchownat), BLOCK(__NR_utime), BLOCK(__NR_utimes), BLOCK(__NR_utimensat),
+        BLOCK(__NR_mknodat), BLOCK(__NR_truncate), BLOCK(__NR_chmod), BLOCK(__NR_fchmod), BLOCK(__NR_fchmodat),
+#ifdef __NR_fchmodat2
+        BLOCK(__NR_fchmodat2),
+#endif
+        BLOCK(__NR_chown), BLOCK(__NR_fchown), BLOCK(__NR_lchown), BLOCK(__NR_fchownat),
+        BLOCK(__NR_utime), BLOCK(__NR_utimes), BLOCK(__NR_utimensat),
         BLOCK(__NR_futimesat), BLOCK(__NR_setxattr), BLOCK(__NR_lsetxattr), BLOCK(__NR_fsetxattr),
         BLOCK(__NR_removexattr), BLOCK(__NR_lremovexattr), BLOCK(__NR_fremovexattr), BLOCK(__NR_ptrace),
         BLOCK(__NR_process_vm_readv), BLOCK(__NR_process_vm_writev), BLOCK(__NR_pidfd_open),
         BLOCK(__NR_pidfd_send_signal), BLOCK(__NR_rt_sigqueueinfo), BLOCK(__NR_rt_tgsigqueueinfo),
+        BLOCK(__NR_prlimit64), BLOCK(__NR_setpriority), BLOCK(__NR_sched_setaffinity),
         /* io_uring would run file and socket operations past the filter */
         BLOCK(__NR_io_uring_setup), BLOCK(__NR_io_uring_enter), BLOCK(__NR_io_uring_register),
         ALLOW,
