@@ -5,7 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from hexorcist import cli, factory
-from hexorcist.eval import EvalRow, diff_runs
+from hexorcist.eval import EvalRow, _resolve_adapter_dir, diff_runs
 from hexorcist.grader import Grader, Outcome
 from hexorcist.tasks import SYSTEM_PROMPT, clean_c_target, reference_answer
 from hexorcist.tests.test_grader import GREATER, GREATER_TESTS, decompile, source
@@ -109,3 +109,11 @@ def test_sft_recipe_passes_estimator_contract(tmp_path):
     assert est["ok"] is True, est["warnings"]
     assert est["total_steps"] >= 50
     assert est["warmup_fraction"] <= 0.10
+
+
+def test_resolve_adapter_dir_picks_latest_checkpoint(tmp_path):
+    (tmp_path / "checkpoint-50").mkdir()
+    (tmp_path / "checkpoint-50" / "adapter_config.json").write_text("{}")
+    (tmp_path / "checkpoint-156").mkdir()
+    (tmp_path / "checkpoint-156" / "adapter_config.json").write_text("{}")
+    assert _resolve_adapter_dir(str(tmp_path)) == str(tmp_path / "checkpoint-156")

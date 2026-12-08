@@ -109,6 +109,37 @@ def sft(batch_size: int = 32) -> str:
     return "\n".join(logs)
 
 
+@app.function(image=image, gpu="H100", cpu=8, memory=32768, volumes={"/mnt/hx": volume}, timeout=45 * 60)
+def eval_adapter(
+    adapter_dir: str = "/mnt/hx/checkpoints/sft-ministral3-3b-decompile",
+    out_dir: str = "/mnt/hx/runs/sft-dev",
+    split: str = "dev",
+    batch_size: int = 32,
+) -> str:
+    """Evaluate a saved LoRA adapter (or its latest checkpoint-* subdir) on dev or release."""
+    from huggingface_hub import snapshot_download  # noqa: PLC0415 - only in the image
+
+    base = snapshot_download(MODEL, revision=REVISION)
+    argv = [
+        "python",
+        "-m",
+        "hexorcist.eval",
+        "--model",
+        base,
+        "--adapter",
+        adapter_dir,
+        "--data",
+        f"/mnt/hx/data/{split}.jsonl",
+        "--out",
+        out_dir,
+        "--batch-size",
+        str(batch_size),
+    ]
+    log = _run(argv)
+    volume.commit()
+    return log
+
+
 @app.function(image=image, gpu="H100", cpu=8, memory=49152, volumes={"/mnt/hx": volume}, timeout=20 * 60)
 def merge(adapter_dir: str = "/mnt/hx/checkpoints/sft-ministral3-3b-decompile") -> str:
     """Merge the winning LoRA adapter into a standalone checkpoint for release replay and Hub upload."""
@@ -142,6 +173,8 @@ def main(job: str = "check", limit: int = 0, batch_size: int = 32, split: str = 
         call = baseline.spawn(limit=limit, batch_size=batch_size, split=split)
     elif job == "sft":
         call = sft.spawn(batch_size=batch_size)
+    elif job == "eval":
+        call = eval_adapter.spawn(split=split, batch_size=batch_size)
     elif job == "merge":
         call = merge.spawn()
     else:

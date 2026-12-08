@@ -85,6 +85,20 @@ def decompile_records(records: list[Record], limit: int | None = None) -> list[R
     return [r for r in records if r.task.kind == "decompile"][:limit]
 
 
+def _resolve_adapter_dir(adapter: str) -> str:
+    """Resolve a local adapter root to its latest `checkpoint-*` subdir if `adapter_config.json` is not at the root."""
+    path = Path(adapter)
+    if not path.is_dir() or (path / "adapter_config.json").exists():
+        return adapter
+    ckpts = sorted(
+        (p for p in path.glob("checkpoint-*") if p.is_dir() and (p / "adapter_config.json").exists()),
+        key=lambda p: int(p.name.split("-")[-1]) if p.name.split("-")[-1].isdigit() else -1,
+    )
+    if not ckpts:
+        raise ValueError(f"no adapter_config.json found in {adapter} or its checkpoint-* subdirectories")
+    return str(ckpts[-1])
+
+
 def _load_model_and_tokenizer(cfg: GenConfig) -> tuple[Any, Any]:
     import torch  # noqa: PLC0415
     from transformers import (  # noqa: PLC0415
@@ -110,7 +124,7 @@ def _load_model_and_tokenizer(cfg: GenConfig) -> tuple[Any, Any]:
     if cfg.adapter is not None:
         from peft import PeftModel  # noqa: PLC0415
 
-        lm = PeftModel.from_pretrained(lm, cfg.adapter)
+        lm = PeftModel.from_pretrained(lm, _resolve_adapter_dir(cfg.adapter))
     lm.eval()
     return lm, tokenizer
 
