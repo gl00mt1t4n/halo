@@ -85,5 +85,9 @@ def sft() -> str:
 
 @app.local_entrypoint()
 def main(job: str = "check", limit: int = 0) -> None:
-    result = baseline.remote(limit=limit) if job == "baseline" else {"check": check, "sft": sft}[job].remote()
-    print(result)  # noqa: T201
+    if job == "check":
+        print(check.remote())  # noqa: T201
+        return
+    # Long jobs are spawned: with `modal run --detach` they keep running after this client exits.
+    call = baseline.spawn(limit=limit) if job == "baseline" else sft.spawn()
+    print(f"spawned {job}: {call.object_id}; results land on the hexorcist volume")  # noqa: T201
