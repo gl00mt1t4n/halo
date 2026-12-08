@@ -74,11 +74,14 @@ Use single-shot decompile test pass rate as the headline score. Keep invalid, em
 - [ ] Sample `k=8` completions per prompt (`temperature=0.7`) from the SFT v1 checkpoint on the 588 reserved RL holdout tasks (`rl-train.jsonl`), grade with the isolated `gcc` grader using shaped verifiable reward (`0.0` build_failed/crashed/timed_out, `0.1 + 0.4 * (checks_passed / checks)` for partial-pass `failed`, `1.0` for `PASSED`), and filter to non-degenerate groups (reward spread > 0).
 - [ ] Run 1 bounded round of Halo Offline GRPO (`scripts/training/grpo/offline.py`, `loss_type: dapo`, LoRA on top of merged SFT v1 or adapter) and compare against 25.30% on dev via `eval-diff`.
 
-## PR5b Systems-C Data Expansion & Iterative Scaling (Push Toward Frontier)
+## PR5b Systems-C & Security/Crackme Expansion + Iterative Scaling
 
-- [ ] Expand beyond MBPP's basic integer/array loops into complex, deterministic single-threaded Systems-C: `malloc`/`free` & pointer aliasing, `struct`/`union`/bitfields, function pointers (`qsort` comparators), ring buffers, linked lists, parsers, finite state machines, and bitwise/crypto primitives (CRC32, FNV-1a, Base64, RLE). (Keep `pthread`/networking out to preserve seccomp isolation and zero-flakiness grading.)
-- [ ] Source from permissive public C corpora (MIT/CC0/Apache) + verified synthetic Systems-C, passing every source through `factory.py` (ASan/UBSan + stub check + assembly decontamination against `dev`/`release`).
-- [ ] Re-run SFT v2 + Offline GRPO v2 on the expanded dataset, iterating on dev until pass rates plateau, plus keep a held-out Systems-C showcase slice for the Lovable demo.
+- [ ] **Mini-Crackme & Security Primitives pack (~100–150 verified tasks)**: Generate & `factory.py`-verify (ASan/UBSan + stub check + assembly decontamination) self-contained C functions in the exact `func0` + `assert` format:
+  - Crackme license-key validators, checksum/hash checks
+  - Obfuscated flag decoders (XOR, ROT, RC4, Base64, RLE, UTF-8)
+  - Binary packet / bitfield parsers, CRC32, varint, finite state machines
+  - Complex single-threaded Systems-C (`malloc`/`free`, linked lists, ring buffers, `struct`/`union`, `qsort` comparators). (Keep `pthread`/networking out to preserve seccomp isolation and zero-flakiness.)
+- [ ] **Optional scale & diversity levers**: Mix permissive public C (`ExeBench` / `LLM4Binary` MIT/CC0) + `clang -O2/-O3` / `gcc -Os` compiler diversity; test a concise 3-line ABI/register scratchpad before `func0` to cut remaining crashes; run Expert Iteration (Rejection-Sampling SFT v2 + Round 2 Offline GRPO) and keep a held-out Crackme/Systems-C showcase slice for the demo.
 
 ## PR6 Freeze and replay the release eval
 
@@ -86,10 +89,14 @@ Use single-shot decompile test pass rate as the headline score. Keep invalid, em
 - [ ] Pin release data, model revisions, image, seeds, and `finetune.eval_command` in `hexorcist/eval_manifest.json`.
 - [ ] Replay base and winning checkpoint on release (3 seeds, documenting deterministic greedy or low-temp sampling explicitly) inside a clean `halo:hopper-1.3.0` container with no keys or installs.
 
-## PR7 Demo and writeup
+## PR7 Interactive Lovable + Modal Demo and Writeup
 
-- [ ] Publish a crisp public writeup + side-by-side `x86-64 asm → Base C (FAIL) vs Hexorcist-3B C (PASS)` showcase on a HuggingFace Space (or Lovable to also enter `lovable` partner track).
-- [ ] Include: method, `-O0`–`-O3` before/after chart, reproduction command, `builds_on` credits, `Team lead: @gl00mt1t4n`, and a `Platforms used` table (Modal GPU-minutes & spend).
+- [ ] Add `"lovable"` alongside `"modal"` in `partner_tracks` (triple-track synergy: `ft-mistral` + `modal` + `lovable`).
+- [ ] Expose a lightweight `@modal.fastapi_endpoint` serving live `paste C (or pick Crackme/CRC32/Base64 preset) → gcc -O0..-O3 -S → Base Ministral-3-3B vs Hexorcist-3B` with live compile-and-test verification.
+- [ ] Build the public **Lovable** writeup + interactive playground featuring:
+  - Side-by-side **Crackme & Systems-C showcase** (Raw x86-64 asm | Base FAIL/CRASH | Hexorcist PASS)
+  - Interactive **`-O0` → `-O3` optimization slider** showing assembly morphing while Hexorcist stays passing
+  - Full `-O0`–`-O3` & HumanEval/MBPP/Systems-C before/after charts, reproduction command, `builds_on` credits, `Team lead: @gl00mt1t4n`, and a `Platforms used` table (Modal GPU-minutes & spend, Lovable).
 
 ## PR8 Assemble and publish the submission
 
