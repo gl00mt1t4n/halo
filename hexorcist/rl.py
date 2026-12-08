@@ -3,11 +3,12 @@
 import argparse
 import json
 import sys
+import time
 from collections import Counter
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, Literal, TypedDict
 
 from hexorcist.eval import GenConfig, Reply, _load_model_and_tokenizer, decompile_records
 from hexorcist.grader import Grader, Outcome, Verdict
@@ -18,6 +19,9 @@ DEFAULT_TEMP = 0.7
 DEFAULT_TOP_P = 0.95
 DEFAULT_MAX_NEW_TOKENS = 1024
 DEFAULT_BATCH_SIZE = 8
+
+
+RewardMode = Literal["shaped", "sharp"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,6 +35,7 @@ class SampleConfig:
     seed: int = 0
     revision: str | None = None
     adapter: str | None = None
+    reward_mode: RewardMode = "shaped"
 
 
 class OfflineGrpoRow(TypedDict):
@@ -39,15 +44,17 @@ class OfflineGrpoRow(TypedDict):
     rewards: list[float]
 
 
-def shaped_reward(verdict: Verdict) -> float:
+def shaped_reward(verdict: Verdict, *, mode: RewardMode = "shaped") -> float:
     """Map a grader verdict to a bounded verifiable reward in [0.0, 1.0].
 
-    PASSED gets 1.0; compiling, non-crashing partial passes get 0.1..0.5;
-    build failures, crashes, timeouts, and rejected answers get 0.0.
+    `shaped`: PASSED=1.0, compiling partial-pass FAILED=0.1..0.5, broken=0.0.
+    `sharp`:  PASSED=1.0, compiling FAILED=0.05, broken=0.0 (maximizes pass-vs-fail advantage).
     """
     if verdict.outcome is Outcome.PASSED:
         return 1.0
     if verdict.outcome is Outcome.FAILED:
+        if mode == "sharp":
+            return 0.05
         frac = verdict.passed / max(verdict.total, 1)
         return round(0.1 + 0.4 * frac, 4)
     return 0.0
@@ -58,7 +65,9 @@ def is_informative(rewards: list[float]) -> bool:
     return len(rewards) >= 2 and max(rewards) > min(rewards)  # noqa: PLR2004
 
 
-def build_group_row(record: Record, replies: list[Reply], verdicts: list[Verdict]) -> OfflineGrpoRow:
+def build_group_row(
+    record: Record, replies: list[Reply], verdicts: list[Verdict], *, reward_mode: RewardMode = "shaped"
+) -> OfflineGrpoRow:
     """Build one Halo Offline GRPO JSONL row from a prompt's sampled completions and verdicts."""
     if len(replies) != len(verdicts):
         raise ValueError(f"{record.task.id}: {len(replies)} replies vs {len(verdicts)} verdicts")
@@ -68,7 +77,7 @@ def build_group_row(record: Record, replies: list[Reply], verdicts: list[Verdict
             {"role": "user", "content": prompt(record.task)},
         ],
         "completions": [[{"role": "assistant", "content": reply.text}] for reply in replies],
-        "rewards": [shaped_reward(v) for v in verdicts],
+        "rewards": [shaped_reward(v, mode=reward_mode) for v in verdicts],
     }
 
 
@@ -106,6 +115,8 @@ def sample_and_grade(
 
     grouped_replies: dict[int, list[Reply]] = {}
     grouped_futures: dict[int, list[Future[Verdict]]] = {}
+    started = time.perf_counter()
+    done = 0
     with Grader() as grader, ThreadPoolExecutor(workers) as pool:
         for start in range(0, len(order), cfg.batch_size):
             batch = order[start : start + cfg.batch_size]
@@ -134,6 +145,9 @@ def sample_and_grade(
                     futs.append(pool.submit(grader.grade, records[idx], reply.text))
                 grouped_replies[idx] = replies
                 grouped_futures[idx] = futs
+            done += len(batch)
+            sys.stderr.write(f"[rl] {done}/{len(order)} prompts sampled ({time.perf_counter() - started:.1f}s)\n")
+            sys.stderr.flush()
 
         grpo_rows: list[OfflineGrpoRow] = []
         outcomes: Counter[str] = Counter()
@@ -146,7 +160,7 @@ def sample_and_grade(
                 outcomes[v.outcome.value] += 1
             if any(v.outcome is Outcome.PASSED for v in verdicts):
                 pass_at_k += 1
-            row = build_group_row(record, replies, verdicts)
+            row = build_group_row(record, replies, verdicts, reward_mode=cfg.reward_mode)
             all_rewards.extend(row["rewards"])
             if is_informative(row["rewards"]):
                 grpo_rows.append(row)
@@ -181,6 +195,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--reward-mode", choices=("shaped", "sharp"), default="shaped")
     args = parser.parse_args(argv)
 
     records = decompile_records(read_jsonl(args.data), args.limit)
@@ -194,6 +209,7 @@ def main(argv: list[str] | None = None) -> int:
         seed=args.seed,
         revision=args.revision,
         adapter=args.adapter,
+        reward_mode=args.reward_mode,
     )
     rows, stats = sample_and_grade(cfg, records, args.workers)
     args.out.parent.mkdir(parents=True, exist_ok=True)

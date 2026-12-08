@@ -15,6 +15,8 @@ def test_shaped_reward_orders_passed_above_partial_above_broken():
     assert shaped_reward(_verdict(Outcome.PASSED, 4, 4)) == 1.0
     assert shaped_reward(_verdict(Outcome.FAILED, 2, 4)) == 0.3
     assert shaped_reward(_verdict(Outcome.FAILED, 0, 4)) == 0.1
+    assert shaped_reward(_verdict(Outcome.FAILED, 3, 4), mode="sharp") == 0.05
+    assert shaped_reward(_verdict(Outcome.PASSED, 4, 4), mode="sharp") == 1.0
     assert shaped_reward(_verdict(Outcome.BUILD_FAILED, 0, 4)) == 0.0
     assert shaped_reward(_verdict(Outcome.CRASHED, 0, 4)) == 0.0
     assert shaped_reward(_verdict(Outcome.TIMED_OUT, 0, 4)) == 0.0

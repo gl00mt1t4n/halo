@@ -3,6 +3,7 @@
 import argparse
 import json
 import sys
+import time
 from collections import Counter
 from collections.abc import Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -147,6 +148,8 @@ def generate_batches(cfg: GenConfig, prompts: list[str]) -> Iterator[list[tuple[
         for p in prompts
     ]
     order = sorted(range(len(chats)), key=lambda i: len(chats[i]))
+    started = time.perf_counter()
+    done = 0
     for start in range(0, len(order), cfg.batch_size):
         batch = order[start : start + cfg.batch_size]
         encoded = tokenizer([chats[i] for i in batch], return_tensors="pt", padding=True).to(lm.device)
@@ -158,6 +161,10 @@ def generate_batches(cfg: GenConfig, prompts: list[str]) -> Iterator[list[tuple[
             end = next((n for n, token in enumerate(row) if token in stops), None)
             kept = row if end is None else row[:end]
             chunk.append((i, Reply(tokenizer.decode(kept, skip_special_tokens=True), len(kept), end is None)))
+        done += len(batch)
+        elapsed = time.perf_counter() - started
+        sys.stderr.write(f"[eval] {done}/{len(order)} generated ({elapsed:.1f}s)\n")
+        sys.stderr.flush()
         yield chunk
 
 
