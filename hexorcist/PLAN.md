@@ -4,16 +4,17 @@ Ship one local model that turns gcc x86-64 assembly into C that recompiles and p
 
 V1 is decompile-only. Assembly repair stays out of v1 training, evaluation, and the demo. Keep PR1's patch code, tests, and dataset intact. The patch-only dynamic Valgrind migration and 50-run regrade do not gate v1.
 
-PR0 and PR1 are complete. Land the remaining work on private `work` in the order below. No implementation PR branches independently from `work`; each waits for its predecessor. PR6 can take the PR4 checkpoint directly if PR5 is skipped or adds no gain. Review the isolation evidence before live model grading, the eval command before PR2 merges, and the demo before PR7 merges. Get separate approval for API or GPU costs and for publication in PR8.
+PR0 and PR1 are complete. Land the remaining work on private `work` in the order below. No implementation PR branches independently from `work`; each waits for its predecessor, except PR2a, which only has to land before PR5. PR6 can take the PR4 checkpoint directly if PR5 is skipped or adds no gain. Review the isolation evidence before RL rewards the model, the eval command before PR2 merges, and the demo before PR7 merges. Get separate approval for API or GPU costs and for publication in PR8.
 
 ```mermaid
 flowchart LR
     P0[PR0 Competition entry] --> P1[PR1 Grader and data]
-    P1 --> P2A[PR2a Grader isolation]
-    P2A --> P2[PR2 Decompile baseline]
+    P1 --> P2[PR2 Decompile baseline]
     P2 --> P3[PR3 Decompile training data]
     P3 --> P4[PR4 SFT]
+    P1 --> P2A[PR2a Grader isolation]
     P4 --> P5[PR5 Optional RL]
+    P2A --> P5
     P5 --> P6[PR6 Release eval]
     P4 -->|Skip RL| P6
     P6 --> P7[PR7 Demo and writeup]
@@ -59,17 +60,17 @@ Historical record of the two-task prototype. Its checked boxes record PR1 eviden
 
 ## PR2a Verify grader isolation
 
-- [ ] Depends on PR1. Inspect the restrictions of the public Halo image before choosing an implementation. No paid run without approval.
+- [ ] Depends on PR1. Must land before PR5: base models in PR2 and SFT checkpoints in PR4 are not optimized against the grader, so the current sandbox covers them; RL rewards passing, which gives a policy a reason to forge records or read the grader's files. Inspect the restrictions of the public Halo image before choosing an implementation. No paid run without approval.
 - [ ] Files. `hexorcist/toolchain.py`, `hexorcist/grader.py`, and `hexorcist/tests/test_grader.py`.
 - [ ] Isolate compilation and execution of candidate C. Neither may access credentials, grader-owned files, or unrelated processes. Keep verdict verification outside the candidate's trust boundary. The current worker is not sufficient; adding syscall denials alone does not establish that boundary.
 - [ ] Result. A reviewer can identify what the worker can access and what the public image enforces. If the image cannot support the boundary, stop before running model answers and review alternatives with the operator.
 - [ ] Unit. Verify a good answer, a wrong answer, a timeout followed by a good answer, and refusal of access to a disposable private fixture.
-- [ ] Live. In the public image, run the decompile grader on known-good, wrong, and hanging fixture answers. Confirm that the private fixture stays inaccessible and the trusted checker supplies the verdict. Get operator review before grading model answers.
+- [ ] Live. In the public image, run the decompile grader on known-good, wrong, and hanging fixture answers. Confirm that the private fixture stays inaccessible and the trusted checker supplies the verdict. Get operator review before RL grades model answers.
 - [ ] Performance. Run the same fixed decompile batch through the existing plain gcc benchmark baseline first, using trusted fixtures. Require cold grader p95 at most 2× baseline p95 on the same host.
 
 ## PR2 Measure the base models
 
-- [ ] Depends on PR2a for live grading. Use the existing 676 decompile dev records; keep the 696 decompile release records out of model and prompt decisions. Pin the input manifest. Do not rebuild unless the image smoke check exposes a concrete compatibility problem.
+- [ ] Depends on PR1. Use the existing 676 decompile dev records; keep the 696 decompile release records out of model and prompt decisions. Pin the input manifest. Do not rebuild unless the image smoke check exposes a concrete compatibility problem. The first Modal job runs the grader selfcheck on the decompile records in the public image before any model is scored: the eval command must run where the judges run it.
 - [ ] Files. `hexorcist/eval.py` and `hexorcist/tests/test_eval.py`.
 - [ ] Build one eval entry point for the base and eventual checkpoint. Filter patch records before creating prompts. Compare the PR0 Qwen base with `gpt-oss-20b` on the same dev cases with native chat templates and a fixed decoding budget. Score LLM4Decompile on its supported cases. Report the earlier pilot separately.
 - [ ] Result. Record the selected base, model revision, prompt, inference reliability, and dev scores. Review any proposed model or track change separately before training.
