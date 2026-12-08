@@ -71,11 +71,11 @@ Historical record of the two-task prototype. Its checked boxes record PR1 eviden
 ## PR2 Measure the base models
 
 - [ ] Depends on PR1. Use the existing 676 decompile dev records; keep the 696 decompile release records out of model and prompt decisions. Pin the input manifest. Do not rebuild unless the image smoke check exposes a concrete compatibility problem. The first Modal job runs the grader selfcheck on the decompile records in the public image before any model is scored: the eval command must run where the judges run it.
-- [ ] Files. `hexorcist/eval.py` and `hexorcist/tests/test_eval.py`.
+- [x] Files. `hexorcist/eval.py`, `hexorcist/tests/test_eval.py`, and `hexorcist/modal_app.py` (the image check and the baseline job).
 - [ ] Build one eval entry point for the base and eventual checkpoint. Filter patch records before creating prompts. Compare the PR0 Qwen base with `gpt-oss-20b` on the same dev cases with native chat templates and a fixed decoding budget. Score LLM4Decompile on its supported cases. Report the earlier pilot separately.
-- [ ] Result. Record the selected base, model revision, prompt, inference reliability, and dev scores. Review any proposed model or track change separately before training.
-- [ ] Unit. A mixed fixture emits only decompile prompts and counts empty and truncated answers. A missing answer cannot inherit another result.
-- [ ] Live. Score a small dev slice in the public Halo image with public weights, no credentials, and no installs. Confirm gold and wrong decompile fixtures still grade as expected. Review the command and score output before merge.
+- [ ] Result. Record the selected base, model revision, prompt, inference reliability, and dev scores. Review any proposed model or track change separately before training. Qwen base so far (2026-12-08, one H100 run, greedy, 2048 new tokens, revision `cdbee75f`): 44 of 676 dev decompile tasks pass (6.5%): O0 17/169, O1 11/169, O2 7/169, O3 9/169. 463 replies hit the token budget while still reasoning in prose; 42 of the 213 that finished pass. `gpt-oss-20b` and LLM4Decompile are not measured yet.
+- [x] Unit. A mixed fixture emits only decompile prompts and counts empty and truncated answers. A missing answer cannot inherit another result.
+- [ ] Live. Score a small dev slice in the public Halo image with public weights, no credentials, and no installs. Confirm gold and wrong decompile fixtures still grade as expected. Review the command and score output before merge. Done on Modal, pending review: selfcheck on all 1,372 decompile records in `halo:hopper-1.3.0` (gcc 13.3) found 0 mismatches, and hanging answers timed out. Modal runs its own container runtime, not Docker, so Docker's default seccomp profile is still unchecked.
 - [ ] Performance. On the same inputs and hardware, measure peak memory with each base's reference runner first, then with the eval command. Fail on swapping or when the run exceeds available memory.
 
 ## PR3 Build verified decompile training data
