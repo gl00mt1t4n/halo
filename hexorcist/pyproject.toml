@@ -64,6 +64,11 @@ disallow_incomplete_defs = false
 
 # The Halo image provides the model stack; eval.py imports it only to generate.
 [[tool.mypy.overrides]]
-module = ["torch.*", "transformers.*"]
+module = ["torch.*", "transformers.*", "modal.*", "huggingface_hub.*"]
 ignore_missing_imports = true
 follow_imports = "skip"
+
+# Modal is not installed here; its decorators are untyped.
+[[tool.mypy.overrides]]
+module = "hexorcist.modal_app"
+disallow_untyped_decorators = false

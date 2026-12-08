@@ -1,0 +1,55 @@
+# Hexorcist SFT: Qwen3-4B-Instruct-2507, LoRA, on train decompile rows (the eval prompt, answered with the original C).
+# Derived from Halo's examples/sft/qwen3/qwen3-4b-ultrachat-lora.yaml; only the data, length and schedule differ.
+# Rows come from `python -m hexorcist.factory sft data/hexorcist/train-v1/train.jsonl --out <rows>.jsonl`.
+# hexorcist/modal_app.py::sft overrides dataset and output_dir with paths on the Modal volume.
+
+# --- Model ---
+model_name_or_path: Qwen/Qwen3-4B-Instruct-2507
+
+# --- Dataset ---
+dataset:
+- /mnt/hx/data/sft-train.jsonl
+conversation_field: messages
+assistant_message_template: "<|im_start|>assistant\n"
+test_size: 0.02
+
+# --- LoRA ---
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_target_modules:
+- q_proj
+- k_proj
+- v_proj
+- o_proj
+- gate_proj
+- up_proj
+- down_proj
+
+# --- Training ---
+per_device_train_batch_size: 4
+per_device_eval_batch_size: 4
+num_train_epochs: 2.0
+gradient_accumulation_steps: 4
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 1.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 16
+
+# --- Sequence Length & Packing ---
+max_length: 4096
+packing: true
+
+# --- Output ---
+output_dir: /mnt/hx/checkpoints/sft-qwen3-4b-decompile
+eval_strategy: steps
+eval_steps: 100
+save_total_limit: 2
+save_only_model: true
+seed: 0
+
+# --- Logging ---
+logging_steps: 5
+logging_first_step: true
+report_to: none
