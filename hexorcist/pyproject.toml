@@ -61,3 +61,9 @@ ignore_missing_imports = true
 module = "hexorcist.tests.*"
 disallow_untyped_defs = false
 disallow_incomplete_defs = false
+
+# The Halo image provides the model stack; eval.py imports it only to generate.
+[[tool.mypy.overrides]]
+module = ["torch.*", "transformers.*"]
+ignore_missing_imports = true
+follow_imports = "skip"

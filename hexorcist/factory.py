@@ -32,7 +32,7 @@ from hexorcist.grader import (
     grade_many,
     untouched_feedback,
 )
-from hexorcist.tasks import Opt, Record, Secret, Source, Split, Task, write_jsonl
+from hexorcist.tasks import Opt, Record, Secret, Source, Split, Task, prompt, read_jsonl, reference_answer, write_jsonl
 
 DATASET = "LLM4Binary/decompile-eval"
 REVISION = "b9271fae3c556e46948559f4176ffa6f8b4f9491"
@@ -288,6 +288,8 @@ def records_for(grader: Grader, valid: Valid, plan: Plan, root: Path) -> list[Re
         base = f"{source.id}/{opt}"
         task = Task(f"{base}/decompile", "decompile", plan.split, opt, listing, None)
         out.append(Record(task, Secret(source, valid.signature, valid.checks, 0, listing, None, identity)))
+        if not plan.patches:
+            continue
         kept: set[str] = set()
         memcheck = memcheck_usable(grader, valid, listing, root / f"{opt}-ref")
         for n, mutation in enumerate(interleave(mutations(listing), random.Random(f"{plan.seed}:{base}"))):
@@ -362,7 +364,7 @@ def build(  # noqa: PLR0913 - the build's settings, passed through
     splits: tuple[Split, ...] = get_args(Split),
 ) -> Built:
     """Split and decontaminate all of `loaded`, then build only the sources whose split is in `splits`."""
-    if not shutil.which("valgrind"):
+    if patches and not shutil.which("valgrind"):
         raise RuntimeError("the factory needs valgrind to reject mutants that read bad memory")
     unique, duplicates = dedupe(loaded)
     split = {s.id: split_of(seed, s.id) for s in unique}
@@ -413,6 +415,24 @@ def write(out: Path, built: Built, settings: dict[str, Any]) -> None:
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
 
 
+def sft_rows(records: list[Record]) -> list[dict[str, Any]]:
+    """Halo SFT rows for train decompile records: the eval's own prompt, answered with the validated original C."""
+    held_out = sorted({r.secret.source.id for r in records if r.task.split != "train"})
+    if held_out:
+        raise ValueError(f"held-out sources cannot become training rows: {', '.join(held_out[:5])}")
+    return [
+        {
+            "id": r.task.id,
+            "messages": [
+                {"role": "user", "content": prompt(r.task)},
+                {"role": "assistant", "content": reference_answer(r)},
+            ],
+        }
+        for r in records
+        if r.task.kind == "decompile"
+    ]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m hexorcist.factory")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -425,7 +445,15 @@ def main(argv: list[str] | None = None) -> int:
     make.add_argument("--timeout", type=float, default=TIMEOUT, help="run limit for references and mutants (s)")
     make.add_argument("--splits", nargs="+", choices=get_args(Split), default=list(get_args(Split)))
     make.add_argument("--workers", type=int, default=os.cpu_count() or 1)
+    export = commands.add_parser("sft", help="export train decompile records as Halo SFT rows")
+    export.add_argument("data", type=Path)
+    export.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.command == "sft":
+        rows = sft_rows(read_jsonl(args.data))
+        args.out.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in rows))
+        print(f"{len(rows)} rows -> {args.out}")
+        return 0
     started = time.perf_counter()
     loaded = [s for name in args.datasets for s in load(name, RAW)[: args.limit]]
     built = build(loaded, args.seed, args.patches, args.workers, timeout=args.timeout, splits=tuple(args.splits))

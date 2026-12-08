@@ -1,12 +1,14 @@
 import json
+import shutil
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from hexorcist import factory
 from hexorcist.grader import UNTOUCHED_ANSWER, Grader, Outcome, grade_many
-from hexorcist.tasks import Source, read_jsonl, reference_answer, write_jsonl
+from hexorcist.tasks import Source, prompt, read_jsonl, reference_answer, write_jsonl
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sources.json"
 
@@ -100,3 +102,23 @@ def test_built_patch_tasks_fail_visibly_and_their_gold_answers_pass(built):
         assert record.task.failure is not None
         assert verdict.feedback == "This check fails:\n" + record.task.failure.splitlines()[-1].strip()
         assert record.secret.visible_through == len(record.task.failure.splitlines())
+
+
+def test_zero_patches_builds_decompile_tasks_without_valgrind(built, monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda name: None if name == "valgrind" else name)
+    only = factory.build(fixture_sources(), seed=0, patches=0, workers=8)
+    assert only.records == [r for r in built.records if r.task.kind == "decompile"]
+    assert only.manifest["kept"] == built.manifest["kept"]
+
+
+def test_sft_rows_answer_the_eval_prompt_and_refuse_held_out_sources(built):
+    decompile = [r for r in built.records if r.task.kind == "decompile"]
+    train = [replace(r, task=replace(r.task, split="train")) for r in decompile]
+    rows = factory.sft_rows(train)
+    assert [row["id"] for row in rows] == [r.task.id for r in train]
+    assert rows[0]["messages"] == [
+        {"role": "user", "content": prompt(train[0].task)},
+        {"role": "assistant", "content": reference_answer(train[0])},
+    ]
+    with pytest.raises(ValueError, match="held-out"):
+        factory.sft_rows(decompile)
