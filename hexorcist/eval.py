@@ -3,6 +3,7 @@
 import argparse
 import json
 import sys
+import tempfile
 import time
 from collections import Counter
 from collections.abc import Iterator
@@ -11,7 +12,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypedDict, get_args
 
-from hexorcist.grader import Grader, Verdict, grade_many
+from hexorcist import toolchain
+from hexorcist.asm import clean, similarity
+from hexorcist.grader import (
+    CANDIDATE,
+    DECOMPILE_FENCES,
+    FORGED_MARKER,
+    Grader,
+    Verdict,
+    candidate_c,
+    extract,
+    grade_many,
+    inline_asm,
+)
 from hexorcist.tasks import SYSTEM_PROMPT, Opt, Record, prompt, read_jsonl
 
 MAX_NEW_TOKENS = 1536
@@ -80,6 +93,9 @@ class GenConfig:
     seed: int = 0
     revision: str | None = None
     adapter: str | None = None
+    best_of: int = 1
+    temperature: float = 0.7
+    top_p: float = 0.95
 
 
 def decompile_records(records: list[Record], limit: int | None = None) -> list[Record]:
@@ -130,8 +146,36 @@ def _load_model_and_tokenizer(cfg: GenConfig) -> tuple[Any, Any]:
     return lm, tokenizer
 
 
-def generate_batches(cfg: GenConfig, prompts: list[str]) -> Iterator[list[tuple[int, Reply]]]:
-    """Yield `(prompt_index, Reply)` batches sorted by prompt length so CPU grading overlaps GPU decoding."""
+def select_best_by_recompile(record: Record, replies: list[Reply]) -> Reply:
+    """Pick the candidate whose recompiled x86-64 assembly is closest to the input assembly (zero hidden tests)."""
+    if len(replies) == 1:
+        return replies[0]
+    best_reply = replies[0]
+    best_score = (-1, -1.0)
+    prelude = record.secret.source.prelude
+    for reply in replies:
+        code = extract(reply.text, DECOMPILE_FENCES)
+        if not code.strip() or FORGED_MARKER.search(code):
+            continue
+        with tempfile.TemporaryDirectory(prefix="hx-rerank-") as tmp:
+            cwd = Path(tmp)
+            (cwd / f"{CANDIDATE}.c").write_text(candidate_c(prelude, code))
+            built = toolchain.compile_c(cwd, CANDIDATE, record.task.opt, ("-fdiagnostics-plain-output",))
+            if not built.ok:
+                continue
+            if inline_asm((cwd / f"{CANDIDATE}.i").read_text(errors="replace")):
+                continue
+            listing = clean((cwd / f"{CANDIDATE}.s").read_text(errors="replace"))
+            sim = similarity(listing, record.task.asm)
+            score = (1, sim)
+            if score > best_score:
+                best_score = score
+                best_reply = reply
+    return best_reply
+
+
+def generate_candidate_batches(cfg: GenConfig, prompts: list[str]) -> Iterator[list[tuple[int, list[Reply]]]]:
+    """Yield `(prompt_index, [Reply, ...])` batches; greedy when `best_of == 1`, sampled when `best_of > 1`."""
     import torch  # noqa: PLC0415
 
     torch.manual_seed(cfg.seed)
@@ -150,22 +194,55 @@ def generate_batches(cfg: GenConfig, prompts: list[str]) -> Iterator[list[tuple[
     order = sorted(range(len(chats)), key=lambda i: len(chats[i]))
     started = time.perf_counter()
     done = 0
-    for start in range(0, len(order), cfg.batch_size):
-        batch = order[start : start + cfg.batch_size]
+    pos = 0
+    k = max(1, cfg.best_of)
+    while pos < len(order):
+        max_chars = len(chats[order[pos]])
+        step = (
+            (1 if max_chars > 5000 else 2 if max_chars > 2500 else cfg.batch_size)  # noqa: PLR2004
+            if k > 1
+            else cfg.batch_size
+        )
+        batch = order[pos : pos + step]
+        pos += len(batch)
         encoded = tokenizer([chats[i] for i in batch], return_tensors="pt", padding=True).to(lm.device)
+        gen_kwargs: dict[str, Any] = {
+            "max_new_tokens": cfg.max_new_tokens,
+            "pad_token_id": pad,
+        }
+        if k > 1:
+            gen_kwargs |= {
+                "do_sample": True,
+                "temperature": cfg.temperature,
+                "top_p": cfg.top_p,
+                "num_return_sequences": k,
+            }
+        else:
+            gen_kwargs["do_sample"] = False
         with torch.inference_mode():
-            out = lm.generate(**encoded, max_new_tokens=cfg.max_new_tokens, do_sample=False, pad_token_id=pad)
+            out = lm.generate(**encoded, **gen_kwargs)
         prompt_len = encoded["input_ids"].shape[1]
-        chunk: list[tuple[int, Reply]] = []
-        for i, row in zip(batch, out[:, prompt_len:].tolist(), strict=True):
-            end = next((n for n, token in enumerate(row) if token in stops), None)
-            kept = row if end is None else row[:end]
-            chunk.append((i, Reply(tokenizer.decode(kept, skip_special_tokens=True), len(kept), end is None)))
+        rows_tok = out[:, prompt_len:].tolist()
+        chunk: list[tuple[int, list[Reply]]] = []
+        for b_pos, i in enumerate(batch):
+            slice_rows = rows_tok[b_pos * k : (b_pos + 1) * k]
+            replies: list[Reply] = []
+            for row in slice_rows:
+                end = next((n for n, token in enumerate(row) if token in stops), None)
+                kept = row if end is None else row[:end]
+                replies.append(Reply(tokenizer.decode(kept, skip_special_tokens=True), len(kept), end is None))
+            chunk.append((i, replies))
         done += len(batch)
         elapsed = time.perf_counter() - started
-        sys.stderr.write(f"[eval] {done}/{len(order)} generated ({elapsed:.1f}s)\n")
+        sys.stderr.write(f"[eval] {done}/{len(order)} generated (k={k}, {elapsed:.1f}s)\n")
         sys.stderr.flush()
         yield chunk
+
+
+def generate_batches(cfg: GenConfig, prompts: list[str]) -> Iterator[list[tuple[int, Reply]]]:
+    """Yield `(prompt_index, Reply)` batches sorted by prompt length so CPU grading overlaps GPU decoding."""
+    for chunk in generate_candidate_batches(cfg, prompts):
+        yield [(i, replies[0]) for i, replies in chunk]
 
 
 def generate(cfg: GenConfig, prompts: list[str]) -> list[Reply]:
@@ -272,15 +349,23 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         seed=args.seed,
         revision=args.revision,
         adapter=args.adapter,
+        best_of=args.best_of,
+        temperature=args.temperature,
     )
-    # Overlap CPU gcc grading of finished batches with GPU generation of the next batch.
+
+    def _rerank_and_grade(grader: Grader, record: Record, candidates: list[Reply]) -> tuple[Reply, Verdict]:
+        chosen = select_best_by_recompile(record, candidates)
+        return chosen, grader.grade(record, chosen.text)
+
+    # Overlap CPU recompile-reranking + gcc grading of finished batches with GPU generation of the next batch.
     with Grader() as grader, ThreadPoolExecutor(args.workers) as pool:
-        pending: list[tuple[int, Reply, Future[Verdict]]] = []
-        for chunk in generate_batches(cfg, prompts):
-            for idx, reply in chunk:
-                pending.append((idx, reply, pool.submit(grader.grade, records[idx], reply.text)))
-        for idx, reply, future in pending:
-            rows_by_idx[idx] = _to_row(records[idx], reply, future.result())
+        pending: list[tuple[int, Future[tuple[Reply, Verdict]]]] = []
+        for chunk in generate_candidate_batches(cfg, prompts):
+            for idx, candidates in chunk:
+                pending.append((idx, pool.submit(_rerank_and_grade, grader, records[idx], candidates)))
+        for idx, future in pending:
+            chosen, verdict = future.result()
+            rows_by_idx[idx] = _to_row(records[idx], chosen, verdict)
     if len(rows_by_idx) != len(records):
         raise ValueError(f"{len(records)} records but {len(rows_by_idx)} graded rows")
     rows = [rows_by_idx[i] for i in range(len(records))]
@@ -290,6 +375,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         "adapter": args.adapter,
         "data": str(args.data),
         "seed": args.seed,
+        "best_of": args.best_of,
         "max_new_tokens": args.max_new_tokens,
         **summarize(rows),
     }
@@ -310,6 +396,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--max-new-tokens", type=int, default=MAX_NEW_TOKENS)
     parser.add_argument("--batch-size", type=int, default=BATCH_SIZE)
+    parser.add_argument("--best-of", type=int, default=1, help="samples per prompt reranked by gcc -S similarity")
+    parser.add_argument("--temperature", type=float, default=0.7)
     parser.add_argument("--workers", type=int, default=8, help="parallel grades")
     summary = run(parser.parse_args(argv))
     sys.stdout.write(json.dumps(summary, indent=2, sort_keys=True) + "\n")

@@ -4,8 +4,8 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
-from hexorcist import cli, factory
-from hexorcist.eval import EvalRow, _resolve_adapter_dir, diff_runs
+from hexorcist import abi, cli, factory
+from hexorcist.eval import EvalRow, Reply, _resolve_adapter_dir, diff_runs, select_best_by_recompile
 from hexorcist.grader import Grader, Outcome
 from hexorcist.tasks import SYSTEM_PROMPT, clean_c_target, reference_answer
 from hexorcist.tests.test_grader import GREATER, GREATER_TESTS, decompile, source
@@ -117,3 +117,17 @@ def test_resolve_adapter_dir_picks_latest_checkpoint(tmp_path):
     (tmp_path / "checkpoint-156").mkdir()
     (tmp_path / "checkpoint-156" / "adapter_config.json").write_text("{}")
     assert _resolve_adapter_dir(str(tmp_path)) == str(tmp_path / "checkpoint-156")
+
+
+def test_abi_summary_maps_int_pointer_and_float_registers():
+    c_code = "double func0(const int *arr, double scale, int n) { return arr[0] * scale + n; }\n"
+    assert abi.abi_summary(c_code) == "ABI: rdi=const int *arr, xmm0=double scale, rsi=int n -> xmm0=double"
+
+
+def test_select_best_by_recompile_prefers_matching_compilable_candidate():
+    rec = decompile(source(GREATER, GREATER_TESTS), "extern int func0 (int x);", 3)
+    broken = Reply("```c\nint func0(int x) { syntax error }\n```", 10, truncated=False)
+    wrong = Reply("```c\nint func0(int x) { return x * 99 + 7; }\n```", 12, truncated=False)
+    gold = Reply(reference_answer(rec), 12, truncated=False)
+    chosen = select_best_by_recompile(rec, [broken, wrong, gold])
+    assert chosen == gold

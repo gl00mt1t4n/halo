@@ -22,7 +22,7 @@ IMAGE = "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
 MODEL = "mistralai/Ministral-3-3B-Instruct-2512-BF16"
 REVISION = "ef287ce8b4b5f858eaf679e9d6402265beb8624f"
 ROOT = Path(__file__).resolve().parent.parent
-Job = Literal["check", "baseline", "sft", "full-sft", "eval", "merge", "grpo"]
+Job = Literal["check", "baseline", "sft", "full-sft", "eval", "best-of", "merge", "grpo"]
 
 app = modal.App("hexorcist")
 # Keep the image tiny: ship only code + recipes; datasets and checkpoints live on the persistent Modal Volume.
@@ -224,6 +224,35 @@ def eval_adapter(
     return log
 
 
+@app.function(image=image, gpu="H100", cpu=8, memory=32768, volumes={"/mnt/hx": volume}, timeout=45 * 60)
+def eval_best_of(
+    model_dir: str = "/mnt/hx/checkpoints/full-sft-v4-4gpu-ministral3-3b-decompile/checkpoint-410",
+    out_dir: str = "/mnt/hx/runs/full-sft-v4-bestof8-dev",
+    split: str = "dev",
+    best_of: int = 8,
+    batch_size: int = 8,
+) -> str:
+    """Evaluate a checkpoint with Recompile-Guided Best-of-N reranking (zero hidden tests)."""
+    argv = [
+        "python",
+        "-m",
+        "hexorcist.eval",
+        "--model",
+        model_dir,
+        "--data",
+        f"/mnt/hx/data/{split}.jsonl",
+        "--out",
+        out_dir,
+        "--best-of",
+        str(best_of),
+        "--batch-size",
+        str(batch_size),
+    ]
+    log = _run(argv)
+    volume.commit()
+    return log
+
+
 @app.function(image=image, gpu="H100", cpu=8, memory=49152, volumes={"/mnt/hx": volume}, timeout=20 * 60)
 def merge(adapter_dir: str = "/mnt/hx/checkpoints/sft-ministral3-3b-decompile") -> str:
     """Merge a LoRA adapter (or its latest checkpoint-* subdir) into a standalone checkpoint."""
@@ -354,8 +383,13 @@ def grpo(
 
 
 @app.local_entrypoint()
-def main(
-    job: str = "check", limit: int = 0, batch_size: int = 32, split: str = "dev", run_name: str = "sft-v2"
+def main(  # noqa: PLR0913, PLR0917 - Modal CLI entrypoint flags
+    job: str = "check",
+    limit: int = 0,
+    batch_size: int = 32,
+    split: str = "dev",
+    run_name: str = "sft-v2",
+    data_file: str = "sft-v4.jsonl",
 ) -> None:
     valid = get_args(Job)
     if job not in valid:
@@ -368,9 +402,15 @@ def main(
     elif job == "sft":
         call = sft.spawn(run_name=run_name, batch_size=batch_size)
     elif job == "full-sft":
-        call = full_sft.spawn(run_name=run_name if run_name != "sft-v2" else "full-sft-v4-4gpu", batch_size=batch_size)
+        call = full_sft.spawn(
+            run_name=run_name if run_name != "sft-v2" else "full-sft-v4-4gpu",
+            data_file=data_file,
+            batch_size=batch_size,
+        )
     elif job == "eval":
         call = eval_adapter.spawn(split=split, batch_size=batch_size)
+    elif job == "best-of":
+        call = eval_best_of.spawn(split=split)
     elif job == "merge":
         call = merge.spawn()
     elif job == "grpo":
