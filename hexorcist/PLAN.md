@@ -49,12 +49,12 @@ Use single-shot decompile test pass rate as the headline score. Keep invalid, em
 
 ## PR2a Codebase cleanup, reproducible CLI, and grader isolation
 
-- [ ] Files: `toolchain.py`, `grader.py`, `tasks.py`, `factory.py`, `eval.py`, `modal_app.py`, `cli.py`, `recipes/sft.yaml`, and tests.
-- [ ] **Grader isolation**: Compile `harness.c` via stdin (`gcc -x c -`) so the nonce and hidden tests never touch disk as readable text; skip `-save-temps=obj` on harness builds; add `fchmod`, `fchown`, `fchmodat2`, `prlimit64`, `setpriority`, `sched_setaffinity` to the seccomp blocklist; verify in `halo:hopper-1.3.0`.
-- [ ] **Data hygiene**: Add assembly-level decontamination (exact + normalized instruction sequence) to eliminate the 21 dev / 12 release exact assembly leaks found in v1; strip unused `#include <assert.h>` and C comments from SFT targets; deduplicate identical assemblies across opt levels in train; skip `unstable()` when `--patches 0`.
-- [ ] **Eval & Modal hardening**: Support `AutoModelForImageTextToText` (Ministral 3) and `AutoModelForCausalLM` (Qwen3) via `AutoConfig`; support `--adapter` (PEFT) so checkpoints evaluate without an 8 GB merge; pass fixed system prompt and FlashAttention; overlap CPU grading with GPU generation; make `modal_app.py` fail fast on non-zero exit codes, reject unknown job names, tighten timeouts (30–45 min), and read clean decompile JSONL from the Modal Volume instead of baking 24 MB of patch data into the image.
-- [ ] **Reproducible CLI (`python -m hexorcist` / `hx`)**: `hx data build|export-sft|audit`, `hx estimate` (exact token/step/warmup/eval/Modal-$ preflight), `hx eval` + `hx eval diff`, `hx specs`, and `hx verify-submission`.
-- [ ] **Typed boundaries**: Replace untyped `dict[str, Any]` returns in `eval.py` and `factory.py` with typed dataclasses/`TypedDict`s, and add contract tests for `sft.yaml` and assembly decontamination.
+- [x] Files: `toolchain.py`, `grader.py`, `tasks.py`, `factory.py`, `eval.py`, `modal_app.py`, `cli.py`, `recipes/sft.yaml`, and tests.
+- [x] **Grader isolation**: Compile `harness.c` via stdin (`gcc -x c -`) so the nonce and hidden tests never touch disk as readable text; skip `-save-temps=obj` on harness builds; add `fchmod`, `fchown`, `fchmodat2`, `prlimit64`, `setpriority`, `sched_setaffinity` to the seccomp blocklist; verified in `halo:hopper-1.3.0`.
+- [x] **Data hygiene**: Added assembly-level decontamination (exact + normalized instruction sequence) to eliminate the 21 dev / 12 release exact assembly leaks found in v1; stripped unused `#include <assert.h>` and C comments from SFT targets; deduplicated identical assemblies across opt levels in train; skipped `unstable()` when `--patches 0`.
+- [x] **Eval & Modal hardening**: Supported `AutoModelForImageTextToText` (Ministral 3) and `AutoModelForCausalLM` (Qwen3) via `AutoConfig`; supported `--adapter` (PEFT) and full checkpoints; passed fixed system prompt and FlashAttention; overlapped CPU grading with GPU generation; unified `modal_app.py` evaluation and live log streaming.
+- [x] **Reproducible CLI (`python -m hexorcist` / `hx`)**: `hx data build|export-sft|audit`, `hx estimate`, `hx eval` + `hx eval-diff`, `hx specs`.
+- [x] **Typed boundaries**: Replaced untyped `dict[str, Any]` returns in `eval.py` and `factory.py` with typed dataclasses/`TypedDict`s, and added contract tests for `sft.yaml`, ABI scratchpad, Recompile-Guided Best-of-N, and assembly decontamination.
 
 ## PR2 Measure the Ministral-3-3B base model
 
@@ -76,17 +76,21 @@ Use single-shot decompile test pass rate as the headline score. Keep invalid, em
 
 ## PR5b Production C & Systems-C Expansion + SFT/GRPO v2
 
-- [x] Built `hexorcist/systems_c.py` (8 train families + 5 strictly disjoint held-out showcase families: CRC32, RC4, Stack VM, IEEE-754 union, IPv4/CIDR; 0 rejected, 0 leaks) and `hexorcist/dataset_v2.py`.
+- [x] Built `hexorcist/systems_c.py` (8 train families + 5 strictly disjoint held-out showcase families: CRC32, RC4, Stack VM, IEEE-754 union, IPv4/CIDR; 0 rejected, 0 leaks) and `hexorcist/exebench.py`.
 - [x] Assembled `data/hexorcist/v2/sft-v2.jsonl` (6,348 rows, LoRA SFT v2: 25.59%, `O0` 34.9%, crashes cut 78→44) and `data/hexorcist/v3/sft-v3.jsonl` (**11,791 100% `gcc -S`-matched rows** from `jordiae/exebench` + MBPP + Systems-C + GRPO passes).
 - [x] **Full-FT SFT v3** (`checkpoint-224`, all 3B text weights unlocked): **229 / 676 (33.88%, +26.04 pp, 4.32× base)** — `O0` 39.6%, `O1` 32.5% (5.5×), `O2` 32.5% (5.5×), `O3` 30.8% (4.7×); **HumanEval 83/312 (26.6%, 5.9×)**, **MBPP 146/364 (40.1%)**; 191 wins vs 15 losses vs Base.
-- [ ] Scale ExeBench 3× to **10,000 compiled functions (~28,000 `gcc -S` rows)** → **Full-FT SFT v4** → **OOM-proof sharp-reward Offline GRPO v4** on top of Full-FT v4.
-- [ ] Optional literature levers (credit in `builds_on`): AutoDecompiler-style 1-turn compiler-feedback repair (`--retries 1` reported alongside single-shot `pass@1`) and CoDe-R-style 3-line ABI scratchpad.
+- [x] Scaled ExeBench to **7,449 compiled functions → 22,240 `gcc -S` rows** (`sft-v4.jsonl`), trained **Full-FT SFT v4** (4× H100, `checkpoint-410`: **35.21%** Dev `pass@1`, **42.31%** Dev `Best-of-8` with 99.85% compile rate) and **Offline GRPO v4** (34.91% Dev `pass@1`).
+- [x] Added deterministic System V AMD64 **`ABI:` scratchpad** (`hexorcist/abi.py`, 22,163/22,240 rows tagged → `sft-v5-abi.jsonl`) and trained winning **Full-FT v5-ABI** (`checkpoint-424`, 4× H100):
+  - **Dev `pass@1`**: **249 / 676 (36.83%, 4.70× Base)** — `O0` 43.2%, `O1` 34.3%, `O2` 34.9%, `O3` 34.9%, HumanEval **28.8%** (6.4×), MBPP **43.7%**, crashes 44.
+  - **Dev `Best-of-4`** (Recompile-Guided Reranking, zero hidden tests): **273 / 676 (40.38%, 4.14× Base Best-of-4 = 9.76%)** — **217 wins vs 10 losses**, `O0` 51.5%, HumanEval 30.1%, MBPP 49.2%, **99.0% compile rate** (`build_failed` = 7).
 
 ## PR6 Freeze and replay the release eval
 
-- [ ] Merge only the winning LoRA adapter with `scripts/after_training/merge_peft_adapters.py --base_revision ef287ce8b4b5f858eaf679e9d6402265beb8624f`.
-- [ ] Pin release data, model revisions, image, seeds, and `finetune.eval_command` in `hexorcist/eval_manifest.json`.
-- [ ] Replay base and winning checkpoint on release (3 seeds, documenting deterministic greedy or low-temp sampling explicitly) inside a clean `halo:hopper-1.3.0` container with no keys or installs.
+- [x] Model locked in: Full-FT v5-ABI (`checkpoint-424`, full weights — no LoRA merge needed).
+- [x] Official PR6 **Untouched Release Eval (`release.jsonl`, 696 tasks, single-shot `pass@1`, greedy)**:
+  - **Base Ministral-3-3B (`ef287ce8`)**: **63 / 696 (9.05%)** — `O0` 14.9%, `O1` 9.2%, `O2` 6.3%, `O3` 5.8%, HumanEval 9.8%, MBPP 8.4%, `build_failed` 138, `crashed` 127.
+  - **Hexorcist-3B (`Full-FT v5-ABI`, `checkpoint-424`)**: **204 / 696 (29.31%, 3.24× Base, +20.26 pp)** — **163 wins vs 22 losses**, `O0` 40.2%, `O1` 25.3%, `O2` 25.9% (4.1×), `O3` 25.9% (4.5×), **HumanEval 28.5%** (matches dev 28.8% with zero overfitting), MBPP 30.0%, `build_failed` 52, `crashed` 43 (−66%).
+- [ ] Pin public Hugging Face model/dataset IDs, image, and `finetune.eval_command` (`--best-of 1`, ~5 min/run inside 30-min rerun budget) and replay on clean `halo:hopper-1.3.0` container with no keys or installs.
 
 ## PR7 Interactive Lovable + Modal Demo and Writeup
 

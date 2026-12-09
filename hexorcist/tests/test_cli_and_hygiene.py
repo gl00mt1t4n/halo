@@ -5,7 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from hexorcist import abi, cli, factory
-from hexorcist.eval import EvalRow, Reply, _resolve_adapter_dir, diff_runs, select_best_by_recompile
+from hexorcist.eval import EvalRow, Reply, diff_runs, resolve_checkpoint, select_best_by_recompile
 from hexorcist.grader import Grader, Outcome
 from hexorcist.tasks import SYSTEM_PROMPT, clean_c_target, reference_answer
 from hexorcist.tests.test_grader import GREATER, GREATER_TESTS, decompile, source
@@ -111,12 +111,12 @@ def test_sft_recipe_passes_estimator_contract(tmp_path):
     assert est["warmup_fraction"] <= 0.10
 
 
-def test_resolve_adapter_dir_picks_latest_checkpoint(tmp_path):
+def test_resolve_checkpoint_picks_latest_checkpoint(tmp_path):
     (tmp_path / "checkpoint-50").mkdir()
     (tmp_path / "checkpoint-50" / "adapter_config.json").write_text("{}")
     (tmp_path / "checkpoint-156").mkdir()
     (tmp_path / "checkpoint-156" / "adapter_config.json").write_text("{}")
-    assert _resolve_adapter_dir(str(tmp_path)) == str(tmp_path / "checkpoint-156")
+    assert resolve_checkpoint(str(tmp_path)) == str(tmp_path / "checkpoint-156")
 
 
 def test_abi_summary_maps_int_pointer_and_float_registers():

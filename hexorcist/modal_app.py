@@ -1,13 +1,9 @@
-"""Modal jobs in the public Halo image: grader check, dev baseline, LoRA SFT, adapter eval, and final merge.
-
-Upload data once to the volume before running remote jobs:
-  modal volume put hexorcist data/hexorcist/v1/dev.jsonl data/dev.jsonl
-  modal volume put hexorcist data/hexorcist/v1/release.jsonl data/release.jsonl
-  modal volume put hexorcist data/hexorcist/train-v2/sft-train.jsonl data/sft-train.jsonl
+"""Modal jobs in the public Halo image: grader check, LoRA SFT, 4x H100 Full-FT, unified eval, merge, and GRPO.
 
 Run from the repository root, for example:
   modal run hexorcist/modal_app.py --job check
-  modal run --detach hexorcist/modal_app.py --job baseline --limit 100
+  modal run --detach hexorcist/modal_app.py --job full-sft --run-name full-sft-v5-abi --data-file sft-v5-abi.jsonl
+  modal run --detach hexorcist/modal_app.py --job eval --model-dir base --split release --best-of 1
 """
 
 import subprocess
@@ -22,10 +18,9 @@ IMAGE = "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
 MODEL = "mistralai/Ministral-3-3B-Instruct-2512-BF16"
 REVISION = "ef287ce8b4b5f858eaf679e9d6402265beb8624f"
 ROOT = Path(__file__).resolve().parent.parent
-Job = Literal["check", "baseline", "sft", "full-sft", "eval", "best-of", "merge", "grpo"]
+Job = Literal["check", "sft", "full-sft", "eval", "merge", "grpo"]
 
 app = modal.App("hexorcist")
-# Keep the image tiny: ship only code + recipes; datasets and checkpoints live on the persistent Modal Volume.
 image = (
     modal.Image.from_registry(IMAGE)
     .entrypoint([])
@@ -49,12 +44,7 @@ def _run(argv: list[str], cwd: str = "/opt/hx") -> str:
     sys.stdout.flush()
     tail: deque[str] = deque(maxlen=200)
     with subprocess.Popen(
-        argv,
-        cwd=cwd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
+        argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1
     ) as proc:
         assert proc.stdout is not None  # noqa: S101
         for line in proc.stdout:
@@ -68,37 +58,86 @@ def _run(argv: list[str], cwd: str = "/opt/hx") -> str:
     return summary
 
 
+def _eval_splits(
+    model: str, run_name: str, *, adapter: str | None = None, batch_size: int = 32, best_of: int = 1
+) -> list[str]:
+    logs: list[str] = []
+    for split, suffix in (("dev", "dev"), ("sysc-eval", "sysc")):
+        data_path = Path(f"/mnt/hx/data/{split}.jsonl")
+        if not data_path.exists():
+            continue
+        argv = [
+            "python",
+            "-m",
+            "hexorcist.eval",
+            "--model",
+            model,
+            "--data",
+            str(data_path),
+            "--out",
+            f"/mnt/hx/runs/{run_name}-{suffix}",
+            "--best-of",
+            str(best_of),
+            "--batch-size",
+            str(batch_size),
+        ]
+        if adapter is not None:
+            argv += ["--adapter", adapter]
+        logs.append(_run(argv))
+        volume.commit()
+    return logs
+
+
 @app.function(image=image, cpu=8, memory=8192, volumes={"/mnt/hx": volume}, timeout=20 * 60)
 def check() -> str:
     """Run the grader selfcheck on dev and release decompile records inside the judged image."""
-    out = [
-        _run(["python", "-m", "hexorcist", "specs"]),
-        _run(["python", "-m", "hexorcist.grader", "selfcheck", "/mnt/hx/data/dev.jsonl", "--hang", "8"]),
-        _run(["python", "-m", "hexorcist.grader", "selfcheck", "/mnt/hx/data/release.jsonl", "--hang", "8"]),
-    ]
-    return "\n".join(out)
+    return "\n".join(
+        [
+            _run(["python", "-m", "hexorcist", "specs"]),
+            _run(["python", "-m", "hexorcist.grader", "selfcheck", "/mnt/hx/data/dev.jsonl", "--hang", "8"]),
+            _run(["python", "-m", "hexorcist.grader", "selfcheck", "/mnt/hx/data/release.jsonl", "--hang", "8"]),
+        ]
+    )
 
 
 @app.function(image=image, gpu="H100", cpu=8, memory=32768, volumes={"/mnt/hx": volume}, timeout=45 * 60)
-def baseline(limit: int = 0, batch_size: int = 32, split: str = "dev") -> str:
-    """Score the pinned base model on dev or release; results stay on the volume."""
-    from huggingface_hub import snapshot_download  # noqa: PLC0415 - only in the image
+def evaluate(  # noqa: PLR0913 - Modal remote entrypoint args
+    *,
+    model_dir: str = "base",
+    out_dir: str = "/mnt/hx/runs/eval-dev",
+    split: str = "dev",
+    adapter_dir: str = "",
+    best_of: int = 1,
+    batch_size: int = 32,
+    limit: int = 0,
+) -> str:
+    """Unified eval for base, Full-FT checkpoints, or LoRA adapters at any `--best-of N`."""
+    from huggingface_hub import snapshot_download  # noqa: PLC0415
 
-    model = snapshot_download(MODEL, revision=REVISION)
-    out = Path(f"/mnt/hx/runs/baseline-{split}")
+    from hexorcist.eval import resolve_checkpoint  # noqa: PLC0415
+
+    resolved = (
+        snapshot_download(MODEL, revision=REVISION)
+        if model_dir == "base"
+        else resolve_checkpoint(model_dir, "config.json")
+    )
     argv = [
         "python",
         "-m",
         "hexorcist.eval",
         "--model",
-        model,
+        resolved,
         "--data",
         f"/mnt/hx/data/{split}.jsonl",
         "--out",
-        str(out),
+        out_dir,
+        "--best-of",
+        str(best_of),
         "--batch-size",
-        str(batch_size),
+        str(batch_size if best_of == 1 else min(batch_size, 8)),
     ]
+    if adapter_dir:
+        argv += ["--adapter", adapter_dir]
     if limit:
         argv += ["--limit", str(limit)]
     log = _run(argv)
@@ -108,8 +147,8 @@ def baseline(limit: int = 0, batch_size: int = 32, split: str = "dev") -> str:
 
 @app.function(image=image, gpu="H100", cpu=8, memory=49152, volumes={"/mnt/hx": volume}, timeout=40 * 60)
 def sft(run_name: str = "sft-v2", batch_size: int = 32) -> str:
-    """Train LoRA SFT into a fresh versioned checkpoint dir, then evaluate directly on dev (and sysc-eval if present)."""
-    from huggingface_hub import snapshot_download  # noqa: PLC0415 - only in the image
+    """Run LoRA SFT on 1x H100, then evaluate the adapter directly on dev + sysc-eval."""
+    from huggingface_hub import snapshot_download  # noqa: PLC0415
 
     out = f"/mnt/hx/checkpoints/{run_name}-ministral3-3b-decompile"
     logs = [
@@ -120,154 +159,42 @@ def sft(run_name: str = "sft-v2", batch_size: int = 32) -> str:
     ]
     volume.commit()
     base = snapshot_download(MODEL, revision=REVISION)
-    for split, out_dir in (("dev", f"/mnt/hx/runs/{run_name}-dev"), ("sysc-eval", f"/mnt/hx/runs/{run_name}-sysc")):
-        data_path = Path(f"/mnt/hx/data/{split}.jsonl")
-        if not data_path.exists():
-            continue
-        logs.append(
-            _run(
-                [
-                    "python",
-                    "-m",
-                    "hexorcist.eval",
-                    "--model",
-                    base,
-                    "--adapter",
-                    out,
-                    "--data",
-                    str(data_path),
-                    "--out",
-                    out_dir,
-                    "--batch-size",
-                    str(batch_size),
-                ]
-            )
-        )
-        volume.commit()
+    logs.extend(_eval_splits(base, run_name, adapter=out, batch_size=batch_size))
     return "\n".join(logs)
 
 
 @app.function(image=image, gpu="H100:4", cpu=16, memory=131072, volumes={"/mnt/hx": volume}, timeout=45 * 60)
-def full_sft(run_name: str = "full-sft-v4-4gpu", data_file: str = "sft-v4.jsonl", batch_size: int = 32) -> str:
+def full_sft(run_name: str = "full-sft-v5-abi", data_file: str = "sft-v5-abi.jsonl", batch_size: int = 32) -> str:
     """Run 4x H100 FSDP2 Full Fine-Tuning on `/mnt/hx/data/{data_file}`, then evaluate on dev + sysc-eval."""
-    import yaml  # noqa: PLC0415 - only in the image
+    import yaml  # noqa: PLC0415
+
+    from hexorcist.eval import resolve_checkpoint  # noqa: PLC0415
 
     out = f"/mnt/hx/checkpoints/{run_name}-ministral3-3b-decompile"
-    recipe_cfg = yaml.safe_load(Path("/opt/hx/hexorcist/recipes/sft_full.yaml").read_text())
-    recipe_cfg["dataset"] = [f"/mnt/hx/data/{data_file}"]
-    recipe_cfg["output_dir"] = out
-    # 4 GPUs x batch 4 x grad_accum 1 = effective batch 16 (~64K tokens/step), ~4x faster wall-clock.
-    recipe_cfg["per_device_train_batch_size"] = 4
-    recipe_cfg["gradient_accumulation_steps"] = 1
+    cfg = yaml.safe_load(Path("/opt/hx/hexorcist/recipes/sft_full.yaml").read_text())
+    cfg["dataset"] = [f"/mnt/hx/data/{data_file}"]
+    cfg["output_dir"] = out
     rendered = Path(f"/tmp/{run_name}.yaml")  # noqa: S108 - container scratch
-    rendered.write_text(yaml.safe_dump(recipe_cfg, sort_keys=False))
+    rendered.write_text(yaml.safe_dump(cfg, sort_keys=False))
     logs = [_run(["torchrun", "--nproc_per_node=4", "scripts/training/sft.py", str(rendered)], cwd="/workspace")]
     volume.commit()
-    ckpts = sorted(
-        (p for p in Path(out).glob("checkpoint-*") if p.is_dir() and (p / "config.json").exists()),
-        key=lambda p: int(p.name.split("-")[-1]) if p.name.split("-")[-1].isdigit() else -1,
-    )
-    model_dir = str(ckpts[-1]) if ckpts else out
-    for split, out_dir in (("dev", f"/mnt/hx/runs/{run_name}-dev"), ("sysc-eval", f"/mnt/hx/runs/{run_name}-sysc")):
-        data_path = Path(f"/mnt/hx/data/{split}.jsonl")
-        if not data_path.exists():
-            continue
-        logs.append(
-            _run(
-                [
-                    "python",
-                    "-m",
-                    "hexorcist.eval",
-                    "--model",
-                    model_dir,
-                    "--data",
-                    str(data_path),
-                    "--out",
-                    out_dir,
-                    "--batch-size",
-                    str(batch_size),
-                ]
-            )
-        )
-        volume.commit()
+    logs.extend(_eval_splits(resolve_checkpoint(out, "config.json"), run_name, batch_size=batch_size))
     return "\n".join(logs)
-
-
-@app.function(image=image, gpu="H100", cpu=8, memory=32768, volumes={"/mnt/hx": volume}, timeout=45 * 60)
-def eval_adapter(
-    adapter_dir: str = "/mnt/hx/checkpoints/sft-ministral3-3b-decompile",
-    out_dir: str = "/mnt/hx/runs/sft-dev",
-    split: str = "dev",
-    batch_size: int = 32,
-) -> str:
-    """Evaluate a saved LoRA adapter (or its latest checkpoint-* subdir) on dev or release."""
-    from huggingface_hub import snapshot_download  # noqa: PLC0415 - only in the image
-
-    base = snapshot_download(MODEL, revision=REVISION)
-    argv = [
-        "python",
-        "-m",
-        "hexorcist.eval",
-        "--model",
-        base,
-        "--adapter",
-        adapter_dir,
-        "--data",
-        f"/mnt/hx/data/{split}.jsonl",
-        "--out",
-        out_dir,
-        "--batch-size",
-        str(batch_size),
-    ]
-    log = _run(argv)
-    volume.commit()
-    return log
-
-
-@app.function(image=image, gpu="H100", cpu=8, memory=32768, volumes={"/mnt/hx": volume}, timeout=45 * 60)
-def eval_best_of(
-    model_dir: str = "/mnt/hx/checkpoints/full-sft-v4-4gpu-ministral3-3b-decompile/checkpoint-410",
-    out_dir: str = "/mnt/hx/runs/full-sft-v4-bestof8-dev",
-    split: str = "dev",
-    best_of: int = 8,
-    batch_size: int = 8,
-) -> str:
-    """Evaluate a checkpoint with Recompile-Guided Best-of-N reranking (zero hidden tests)."""
-    argv = [
-        "python",
-        "-m",
-        "hexorcist.eval",
-        "--model",
-        model_dir,
-        "--data",
-        f"/mnt/hx/data/{split}.jsonl",
-        "--out",
-        out_dir,
-        "--best-of",
-        str(best_of),
-        "--batch-size",
-        str(batch_size),
-    ]
-    log = _run(argv)
-    volume.commit()
-    return log
 
 
 @app.function(image=image, gpu="H100", cpu=8, memory=49152, volumes={"/mnt/hx": volume}, timeout=20 * 60)
 def merge(adapter_dir: str = "/mnt/hx/checkpoints/sft-ministral3-3b-decompile") -> str:
     """Merge a LoRA adapter (or its latest checkpoint-* subdir) into a standalone checkpoint."""
-    from hexorcist.eval import _resolve_adapter_dir  # noqa: PLC0415
+    from hexorcist.eval import resolve_checkpoint  # noqa: PLC0415
 
-    resolved = _resolve_adapter_dir(adapter_dir)
-    merged = f"{adapter_dir}-merged"
     log = _run(
         [
             "python",
             "scripts/after_training/merge_peft_adapters.py",
             "--adapter_dir",
-            resolved,
+            resolve_checkpoint(adapter_dir, "adapter_config.json"),
             "--output_dir",
-            merged,
+            f"{adapter_dir}-merged",
             "--base_revision",
             REVISION,
         ],
@@ -281,41 +208,31 @@ def merge(adapter_dir: str = "/mnt/hx/checkpoints/sft-ministral3-3b-decompile") 
 def grpo(
     k: int = 8,
     batch_size: int = 8,
-    sft_name: str = "full-sft-v4-4gpu",
-    run_name: str = "grpo-v4",
+    sft_name: str = "full-sft-v5-abi",
+    run_name: str = "grpo-v5",
     reward_mode: str = "sharp",
 ) -> str:
-    """Sample k completions from a Full-FT or merged LoRA SFT checkpoint, run Offline GRPO, and eval on dev + sysc."""
-    import yaml  # noqa: PLC0415 - only in the image
+    """Sample k completions from a Full-FT or merged LoRA checkpoint, run Offline GRPO, and eval on dev + sysc."""
+    import yaml  # noqa: PLC0415
 
-    from hexorcist.eval import _resolve_adapter_dir  # noqa: PLC0415
+    from hexorcist.eval import resolve_checkpoint  # noqa: PLC0415
 
     sft_dir = f"/mnt/hx/checkpoints/{sft_name}-ministral3-3b-decompile"
-    full_ckpts = sorted(
-        (
-            p
-            for p in Path(sft_dir).glob("checkpoint-*")
-            if p.is_dir() and (p / "config.json").exists() and not (p / "adapter_config.json").exists()
-        ),
-        key=lambda p: int(p.name.split("-")[-1]) if p.name.split("-")[-1].isdigit() else -1,
-    )
     logs: list[str] = []
-    if full_ckpts:
-        merged = str(full_ckpts[-1])
-    elif Path(sft_dir, "config.json").exists() and not Path(sft_dir, "adapter_config.json").exists():
-        merged = sft_dir
-    else:
-        merged = f"{sft_dir}-merged"
-        if not Path(merged, "config.json").exists():
+    try:
+        model_path = resolve_checkpoint(sft_dir, "config.json")
+    except ValueError:
+        model_path = f"{sft_dir}-merged"
+        if not Path(model_path, "config.json").exists():
             logs.append(
                 _run(
                     [
                         "python",
                         "scripts/after_training/merge_peft_adapters.py",
                         "--adapter_dir",
-                        _resolve_adapter_dir(sft_dir),
+                        resolve_checkpoint(sft_dir, "adapter_config.json"),
                         "--output_dir",
-                        merged,
+                        model_path,
                         "--base_revision",
                         REVISION,
                     ],
@@ -332,7 +249,7 @@ def grpo(
                 "-m",
                 "hexorcist.rl",
                 "--model",
-                merged,
+                model_path,
                 "--data",
                 "/mnt/hx/data/rl-train.jsonl",
                 "--out",
@@ -347,38 +264,15 @@ def grpo(
         )
     )
     volume.commit()
-    recipe_cfg = yaml.safe_load(Path("/opt/hx/hexorcist/recipes/offline_grpo.yaml").read_text())
-    recipe_cfg["model_name_or_path"] = merged
-    recipe_cfg["dataset"] = [grpo_data]
-    recipe_cfg["output_dir"] = grpo_out
+    cfg = yaml.safe_load(Path("/opt/hx/hexorcist/recipes/offline_grpo.yaml").read_text())
+    cfg["model_name_or_path"] = model_path
+    cfg["dataset"] = [grpo_data]
+    cfg["output_dir"] = grpo_out
     rendered = Path(f"/tmp/{run_name}.yaml")  # noqa: S108 - container scratch
-    rendered.write_text(yaml.safe_dump(recipe_cfg, sort_keys=False))
+    rendered.write_text(yaml.safe_dump(cfg, sort_keys=False))
     logs.append(_run(["python", "scripts/training/grpo/offline.py", str(rendered)], cwd="/workspace"))
     volume.commit()
-    for split, out_dir in (("dev", f"/mnt/hx/runs/{run_name}-dev"), ("sysc-eval", f"/mnt/hx/runs/{run_name}-sysc")):
-        data_path = Path(f"/mnt/hx/data/{split}.jsonl")
-        if not data_path.exists():
-            continue
-        logs.append(
-            _run(
-                [
-                    "python",
-                    "-m",
-                    "hexorcist.eval",
-                    "--model",
-                    merged,
-                    "--adapter",
-                    grpo_out,
-                    "--data",
-                    str(data_path),
-                    "--out",
-                    out_dir,
-                    "--batch-size",
-                    "32",
-                ]
-            )
-        )
-        volume.commit()
+    logs.extend(_eval_splits(model_path, run_name, adapter=grpo_out, batch_size=32))
     return "\n".join(logs)
 
 
@@ -388,8 +282,12 @@ def main(  # noqa: PLR0913, PLR0917 - Modal CLI entrypoint flags
     limit: int = 0,
     batch_size: int = 32,
     split: str = "dev",
-    run_name: str = "sft-v2",
-    data_file: str = "sft-v4.jsonl",
+    run_name: str = "full-sft-v5-abi",
+    data_file: str = "sft-v5-abi.jsonl",
+    model_dir: str = "base",
+    adapter_dir: str = "",
+    out_dir: str = "",
+    best_of: int = 1,
 ) -> None:
     valid = get_args(Job)
     if job not in valid:
@@ -397,24 +295,23 @@ def main(  # noqa: PLR0913, PLR0917 - Modal CLI entrypoint flags
     if job == "check":
         print(check.remote())  # noqa: T201
         return
-    if job == "baseline":
-        call = baseline.spawn(limit=limit, batch_size=batch_size, split=split)
+    if job == "eval":
+        target_out = out_dir or f"/mnt/hx/runs/{run_name}-bestof{best_of}-{split}"
+        call = evaluate.spawn(
+            model_dir=model_dir,
+            out_dir=target_out,
+            split=split,
+            adapter_dir=adapter_dir,
+            best_of=best_of,
+            batch_size=batch_size,
+            limit=limit,
+        )
     elif job == "sft":
         call = sft.spawn(run_name=run_name, batch_size=batch_size)
     elif job == "full-sft":
-        call = full_sft.spawn(
-            run_name=run_name if run_name != "sft-v2" else "full-sft-v4-4gpu",
-            data_file=data_file,
-            batch_size=batch_size,
-        )
-    elif job == "eval":
-        call = eval_adapter.spawn(split=split, batch_size=batch_size)
-    elif job == "best-of":
-        call = eval_best_of.spawn(split=split)
+        call = full_sft.spawn(run_name=run_name, data_file=data_file, batch_size=batch_size)
     elif job == "merge":
         call = merge.spawn()
-    elif job == "grpo":
-        call = grpo.spawn()
     else:
-        raise ValueError(f"job {job!r} has no dispatcher")
+        call = grpo.spawn()
     print(f"spawned {job}: {call.object_id}; results land on the hexorcist volume")  # noqa: T201

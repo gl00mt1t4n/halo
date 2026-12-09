@@ -1,16 +1,15 @@
-"""Offline GRPO rollout sampler and shaped verifiable gcc reward for decompilation."""
+"""Offline GRPO rollout sampler and verifiable gcc reward for decompilation."""
 
 import argparse
 import json
 import sys
-import time
 from collections import Counter
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, TypedDict
 
-from hexorcist.eval import GenConfig, Reply, _load_model_and_tokenizer, decompile_records
+from hexorcist.eval import GenConfig, Reply, decompile_records, generate_candidate_batches
 from hexorcist.grader import Grader, Outcome, Verdict
 from hexorcist.tasks import SYSTEM_PROMPT, Record, prompt, read_jsonl
 
@@ -19,7 +18,6 @@ DEFAULT_TEMP = 0.7
 DEFAULT_TOP_P = 0.95
 DEFAULT_MAX_NEW_TOKENS = 1024
 DEFAULT_BATCH_SIZE = 8
-
 
 RewardMode = Literal["shaped", "sharp"]
 
@@ -120,75 +118,26 @@ def _collect_results(
 def sample_and_grade(
     cfg: SampleConfig, records: list[Record], workers: int
 ) -> tuple[list[OfflineGrpoRow], dict[str, Any]]:
-    """Sample `cfg.k` completions per record, grade in parallel, and return informative GRPO rows + stats."""
-    import torch  # noqa: PLC0415
-
-    torch.manual_seed(cfg.seed)
-    lm, tokenizer = _load_model_and_tokenizer(
-        GenConfig(
-            model=cfg.model,
-            max_new_tokens=cfg.max_new_tokens,
-            batch_size=cfg.batch_size,
-            seed=cfg.seed,
-            revision=cfg.revision,
-            adapter=cfg.adapter,
-        )
+    """Sample `cfg.k` completions per record via `eval.generate_candidate_batches` and grade in parallel."""
+    gen_cfg = GenConfig(
+        model=cfg.model,
+        max_new_tokens=cfg.max_new_tokens,
+        batch_size=cfg.batch_size,
+        seed=cfg.seed,
+        revision=cfg.revision,
+        adapter=cfg.adapter,
+        best_of=cfg.k,
+        temperature=cfg.temperature,
+        top_p=cfg.top_p,
     )
-    eos = lm.generation_config.eos_token_id
-    stops = set(eos if isinstance(eos, list) else [eos])
-    pad = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else min(stops)
-
     prompts = [prompt(r.task) for r in records]
-    chats = [
-        tokenizer.apply_chat_template(
-            [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": p}],
-            tokenize=False,
-            add_generation_prompt=True,
-        )
-        for p in prompts
-    ]
-    order = sorted(range(len(chats)), key=lambda i: len(chats[i]))
-
     grouped_replies: dict[int, list[Reply]] = {}
     grouped_futures: dict[int, list[Future[Verdict]]] = {}
-    started = time.perf_counter()
-    done = 0
-    pos = 0
     with Grader() as grader, ThreadPoolExecutor(workers) as pool:
-        while pos < len(order):
-            # Shrink batch size on long prompts so batch * k * seq_len never spikes VRAM on the tail.
-            max_chars = len(chats[order[pos]])
-            step = 1 if max_chars > 5000 else 2 if max_chars > 2500 else cfg.batch_size  # noqa: PLR2004
-            batch = order[pos : pos + step]
-            pos += len(batch)
-            encoded = tokenizer([chats[i] for i in batch], return_tensors="pt", padding=True).to(lm.device)
-            with torch.inference_mode():
-                out = lm.generate(
-                    **encoded,
-                    max_new_tokens=cfg.max_new_tokens,
-                    do_sample=True,
-                    temperature=cfg.temperature,
-                    top_p=cfg.top_p,
-                    num_return_sequences=cfg.k,
-                    pad_token_id=pad,
-                )
-            prompt_len = encoded["input_ids"].shape[1]
-            rows_tok = out[:, prompt_len:].tolist()
-            for b_pos, idx in enumerate(batch):
-                slice_rows = rows_tok[b_pos * cfg.k : (b_pos + 1) * cfg.k]
-                replies: list[Reply] = []
-                futs: list[Future[Verdict]] = []
-                for row in slice_rows:
-                    end = next((n for n, tok in enumerate(row) if tok in stops), None)
-                    kept = row if end is None else row[:end]
-                    reply = Reply(tokenizer.decode(kept, skip_special_tokens=True), len(kept), end is None)
-                    replies.append(reply)
-                    futs.append(pool.submit(grader.grade, records[idx], reply.text))
+        for chunk in generate_candidate_batches(gen_cfg, prompts):
+            for idx, replies in chunk:
                 grouped_replies[idx] = replies
-                grouped_futures[idx] = futs
-            done += len(batch)
-            sys.stderr.write(f"[rl] {done}/{len(order)} prompts sampled ({time.perf_counter() - started:.1f}s)\n")
-            sys.stderr.flush()
+                grouped_futures[idx] = [pool.submit(grader.grade, records[idx], r.text) for r in replies]
         return _collect_results(records, grouped_replies, grouped_futures, cfg)
 
 
