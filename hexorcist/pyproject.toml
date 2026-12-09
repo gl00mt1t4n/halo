@@ -63,13 +63,14 @@ module = "hexorcist.tests.*"
 disallow_untyped_defs = false
 disallow_incomplete_defs = false
 
-# The Halo image provides the model stack; eval.py imports it only to generate.
+# The Halo image provides the model stack; eval.py and demo_api.py import them lazily inside containers.
 [[tool.mypy.overrides]]
-module = ["torch.*", "transformers.*", "peft.*", "modal.*", "huggingface_hub.*"]
+module = ["torch.*", "transformers.*", "peft.*", "modal.*", "huggingface_hub.*", "fastapi.*", "pydantic.*"]
 ignore_missing_imports = true
 follow_imports = "skip"
 
-# Modal is not installed here; its decorators are untyped.
+# Modal and FastAPI are not installed locally; their decorators/BaseModel are untyped.
 [[tool.mypy.overrides]]
-module = "hexorcist.modal_app"
+module = ["hexorcist.modal_app", "hexorcist.demo_api"]
 disallow_untyped_decorators = false
+disallow_subclassing_any = false
