@@ -81,6 +81,42 @@ def build_group_row(
     }
 
 
+def _collect_results(
+    records: list[Record],
+    grouped_replies: dict[int, list[Reply]],
+    grouped_futures: dict[int, list[Future[Verdict]]],
+    cfg: SampleConfig,
+) -> tuple[list[OfflineGrpoRow], dict[str, Any]]:
+    grpo_rows: list[OfflineGrpoRow] = []
+    outcomes: Counter[str] = Counter()
+    pass_at_k = 0
+    all_rewards: list[float] = []
+    for idx, record in enumerate(records):
+        replies = grouped_replies[idx]
+        verdicts = [f.result() for f in grouped_futures[idx]]
+        for v in verdicts:
+            outcomes[v.outcome.value] += 1
+        if any(v.outcome is Outcome.PASSED for v in verdicts):
+            pass_at_k += 1
+        row = build_group_row(record, replies, verdicts, reward_mode=cfg.reward_mode)
+        all_rewards.extend(row["rewards"])
+        if is_informative(row["rewards"]):
+            grpo_rows.append(row)
+    total_samples = len(all_rewards)
+    stats: dict[str, Any] = {
+        "prompts": len(records),
+        "k": cfg.k,
+        "total_samples": total_samples,
+        "informative_groups": len(grpo_rows),
+        "informative_rate": round(len(grpo_rows) / len(records), 4) if records else 0.0,
+        "pass_at_k": round(pass_at_k / len(records), 4) if records else 0.0,
+        "pass_at_1": round(outcomes["passed"] / total_samples, 4) if total_samples else 0.0,
+        "mean_reward": round(sum(all_rewards) / total_samples, 4) if total_samples else 0.0,
+        "outcomes": dict(sorted(outcomes.items())),
+    }
+    return grpo_rows, stats
+
+
 def sample_and_grade(
     cfg: SampleConfig, records: list[Record], workers: int
 ) -> tuple[list[OfflineGrpoRow], dict[str, Any]]:
@@ -117,9 +153,14 @@ def sample_and_grade(
     grouped_futures: dict[int, list[Future[Verdict]]] = {}
     started = time.perf_counter()
     done = 0
+    pos = 0
     with Grader() as grader, ThreadPoolExecutor(workers) as pool:
-        for start in range(0, len(order), cfg.batch_size):
-            batch = order[start : start + cfg.batch_size]
+        while pos < len(order):
+            # Shrink batch size on long prompts so batch * k * seq_len never spikes VRAM on the tail.
+            max_chars = len(chats[order[pos]])
+            step = 1 if max_chars > 5000 else 2 if max_chars > 2500 else cfg.batch_size  # noqa: PLR2004
+            batch = order[pos : pos + step]
+            pos += len(batch)
             encoded = tokenizer([chats[i] for i in batch], return_tensors="pt", padding=True).to(lm.device)
             with torch.inference_mode():
                 out = lm.generate(
@@ -148,36 +189,7 @@ def sample_and_grade(
             done += len(batch)
             sys.stderr.write(f"[rl] {done}/{len(order)} prompts sampled ({time.perf_counter() - started:.1f}s)\n")
             sys.stderr.flush()
-
-        grpo_rows: list[OfflineGrpoRow] = []
-        outcomes: Counter[str] = Counter()
-        pass_at_k = 0
-        all_rewards: list[float] = []
-        for idx, record in enumerate(records):
-            replies = grouped_replies[idx]
-            verdicts = [f.result() for f in grouped_futures[idx]]
-            for v in verdicts:
-                outcomes[v.outcome.value] += 1
-            if any(v.outcome is Outcome.PASSED for v in verdicts):
-                pass_at_k += 1
-            row = build_group_row(record, replies, verdicts, reward_mode=cfg.reward_mode)
-            all_rewards.extend(row["rewards"])
-            if is_informative(row["rewards"]):
-                grpo_rows.append(row)
-
-    total_samples = len(all_rewards)
-    stats: dict[str, Any] = {
-        "prompts": len(records),
-        "k": cfg.k,
-        "total_samples": total_samples,
-        "informative_groups": len(grpo_rows),
-        "informative_rate": round(len(grpo_rows) / len(records), 4) if records else 0.0,
-        "pass_at_k": round(pass_at_k / len(records), 4) if records else 0.0,
-        "pass_at_1": round(outcomes["passed"] / total_samples, 4) if total_samples else 0.0,
-        "mean_reward": round(sum(all_rewards) / total_samples, 4) if total_samples else 0.0,
-        "outcomes": dict(sorted(outcomes.items())),
-    }
-    return grpo_rows, stats
+        return _collect_results(records, grouped_replies, grouped_futures, cfg)
 
 
 def main(argv: list[str] | None = None) -> int:
