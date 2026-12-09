@@ -6,9 +6,12 @@ Run from the repository root, for example:
   modal run --detach hexorcist/modal_app.py --job eval --model-dir base --split release --best-of 1
 """
 
+import json
+import os
 import subprocess
 import sys
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Literal, get_args
 
@@ -37,14 +40,14 @@ image = (
 volume = modal.Volume.from_name("hexorcist", create_if_missing=True, version=2)
 
 
-def _run(argv: list[str], cwd: str = "/opt/hx") -> str:
+def _run(argv: list[str], cwd: str = "/opt/hx", env: dict[str, str] | None = None) -> str:
     """Run a command, streaming stdout/stderr live to Modal logs and failing loud on non-zero exit."""
     header = f"$ {' '.join(argv)}\n"
     sys.stdout.write(header)
     sys.stdout.flush()
     tail: deque[str] = deque(maxlen=200)
     with subprocess.Popen(
-        argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1
+        argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1
     ) as proc:
         assert proc.stdout is not None  # noqa: S101
         for line in proc.stdout:
@@ -204,15 +207,88 @@ def merge(adapter_dir: str = "/mnt/hx/checkpoints/sft-ministral3-3b-decompile") 
     return log
 
 
-@app.function(image=image, gpu="H100", cpu=8, memory=65536, volumes={"/mnt/hx": volume}, timeout=60 * 60)
-def grpo(
+def _sample_sharded(  # noqa: PLR0913 - rollout shard config
+    model_path: str,
+    rl_data: str,
+    grpo_data: str,
+    *,
+    k: int,
+    batch_size: int,
+    reward_mode: str,
+    num_gpus: int = 4,
+) -> list[str]:
+    """Shard rollout sampling + CPU grading across `num_gpus` in parallel and merge the JSONL shards."""
+    shards = [Path(f"/tmp/grpo-shard-{i}.jsonl") for i in range(num_gpus)]  # noqa: S108 - container scratch
+
+    def _run_shard(idx: int) -> str:
+        env = {**os.environ, "CUDA_VISIBLE_DEVICES": str(idx)}
+        return _run(
+            [
+                "python",
+                "-m",
+                "hexorcist.rl",
+                "--model",
+                model_path,
+                "--data",
+                f"/mnt/hx/data/{rl_data}",
+                "--out",
+                str(shards[idx]),
+                "--k",
+                str(k),
+                "--batch-size",
+                str(batch_size),
+                "--workers",
+                "4",
+                "--reward-mode",
+                reward_mode,
+                "--shard-idx",
+                str(idx),
+                "--num-shards",
+                str(num_gpus),
+            ],
+            env=env,
+        )
+
+    with ThreadPoolExecutor(max_workers=num_gpus) as pool:
+        logs = list(pool.map(_run_shard, range(num_gpus)))
+
+    out_path = Path(grpo_data)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with out_path.open("w") as dst:
+        for shard in shards:
+            dst.write(shard.read_text())
+    shard_stats = [json.loads(s.with_suffix(".stats.json").read_text()) for s in shards]
+    total_prompts = sum(s["prompts"] for s in shard_stats)
+    total_samples = sum(s["total_samples"] for s in shard_stats)
+    merged = {
+        "prompts": total_prompts,
+        "total_samples": total_samples,
+        "informative_groups": sum(s["informative_groups"] for s in shard_stats),
+        "pass_at_1": round(sum(s["pass_at_1"] * s["total_samples"] for s in shard_stats) / max(1, total_samples), 4),
+        "pass_at_k": round(sum(s["pass_at_k"] * s["prompts"] for s in shard_stats) / max(1, total_prompts), 4),
+        "mean_reward": round(
+            sum(s["mean_reward"] * s["total_samples"] for s in shard_stats) / max(1, total_samples), 4
+        ),
+        "k": k,
+        "num_shards": num_gpus,
+    }
+    out_path.with_suffix(".stats.json").write_text(json.dumps(merged, indent=2, sort_keys=True) + "\n")
+    sys.stdout.write(f"Merged {num_gpus} shards: {json.dumps(merged)}\n")
+    sys.stdout.flush()
+    return logs
+
+
+@app.function(image=image, gpu="H100:4", cpu=16, memory=131072, volumes={"/mnt/hx": volume}, timeout=45 * 60)
+def grpo(  # noqa: PLR0913 - Modal remote entrypoint args
+    *,
     k: int = 8,
     batch_size: int = 8,
     sft_name: str = "full-sft-v5-abi",
     run_name: str = "grpo-v5",
+    rl_data: str = "rl-v5.jsonl",
     reward_mode: str = "sharp",
 ) -> str:
-    """Sample k completions from a Full-FT or merged LoRA checkpoint, run Offline GRPO, and eval on dev + sysc."""
+    """Sample k completions across 4x H100, run 4-GPU Offline GRPO, and eval on dev + sysc."""
     import yaml  # noqa: PLC0415
 
     from hexorcist.eval import resolve_checkpoint  # noqa: PLC0415
@@ -242,35 +318,29 @@ def grpo(
             volume.commit()
     grpo_data = f"/mnt/hx/data/{run_name}.jsonl"
     grpo_out = f"/mnt/hx/checkpoints/{run_name}-ministral3-3b-decompile"
-    logs.append(
-        _run(
-            [
-                "python",
-                "-m",
-                "hexorcist.rl",
-                "--model",
+    if not (Path(grpo_data).exists() and Path(grpo_data).stat().st_size > 0):
+        logs.extend(
+            _sample_sharded(
                 model_path,
-                "--data",
-                "/mnt/hx/data/rl-train.jsonl",
-                "--out",
+                rl_data,
                 grpo_data,
-                "--k",
-                str(k),
-                "--batch-size",
-                str(batch_size),
-                "--reward-mode",
-                reward_mode,
-            ]
+                k=k,
+                batch_size=batch_size,
+                reward_mode=reward_mode,
+                num_gpus=4,
+            )
         )
-    )
-    volume.commit()
+        volume.commit()
     cfg = yaml.safe_load(Path("/opt/hx/hexorcist/recipes/offline_grpo.yaml").read_text())
     cfg["model_name_or_path"] = model_path
     cfg["dataset"] = [grpo_data]
     cfg["output_dir"] = grpo_out
+    cfg["gradient_accumulation_steps"] = 8
     rendered = Path(f"/tmp/{run_name}.yaml")  # noqa: S108 - container scratch
     rendered.write_text(yaml.safe_dump(cfg, sort_keys=False))
-    logs.append(_run(["python", "scripts/training/grpo/offline.py", str(rendered)], cwd="/workspace"))
+    logs.append(
+        _run(["torchrun", "--nproc_per_node=4", "scripts/training/grpo/offline.py", str(rendered)], cwd="/workspace")
+    )
     volume.commit()
     logs.extend(_eval_splits(model_path, run_name, adapter=grpo_out, batch_size=32))
     return "\n".join(logs)
@@ -313,5 +383,5 @@ def main(  # noqa: PLR0913, PLR0917 - Modal CLI entrypoint flags
     elif job == "merge":
         call = merge.spawn()
     else:
-        call = grpo.spawn()
+        call = grpo.spawn(run_name=run_name, rl_data=data_file)
     print(f"spawned {job}: {call.object_id}; results land on the hexorcist volume")  # noqa: T201

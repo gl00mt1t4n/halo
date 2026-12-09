@@ -157,9 +157,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--reward-mode", choices=("shaped", "sharp"), default="shaped")
+    parser.add_argument("--shard-idx", type=int, default=0)
+    parser.add_argument("--num-shards", type=int, default=1)
     args = parser.parse_args(argv)
 
     records = decompile_records(read_jsonl(args.data), args.limit)
+    if args.num_shards > 1:
+        records = records[args.shard_idx :: args.num_shards]
     cfg = SampleConfig(
         model=args.model,
         k=args.k,

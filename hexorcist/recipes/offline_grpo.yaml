@@ -1,21 +1,21 @@
-# Hexorcist Offline GRPO v1: Ministral-3-3B (merged SFT v1), LoRA (text tower only), shaped gcc+test rewards.
+# Hexorcist Offline GRPO v5: Ministral-3-3B (Full-FT v5-ABI), LoRA (text tower only), sharp gcc+test rewards.
 # Derived from Halo's examples/grpo/offline/ministral3/offline-grpo-ministral3-8b-gsm8k.yaml.
-# Rollouts come from `python -m hexorcist.rl` on /mnt/hx/data/rl-train.jsonl (588 held-out train tasks).
+# Rollouts come from `python -m hexorcist.rl` on /mnt/hx/data/rl-v5.jsonl (1,500 diverse MBPP + Systems-C tasks).
 
 # --- Model ---
-model_name_or_path: /mnt/hx/checkpoints/sft-ministral3-3b-decompile-merged
+model_name_or_path: /mnt/hx/checkpoints/full-sft-v5-abi-ministral3-3b-decompile
 use_liger_kernel: false               # Liger has no applier for mistral3
 
 # --- Dataset ---
 dataset:
-- /mnt/hx/data/grpo-v1.jsonl
+- /mnt/hx/data/grpo-v5.jsonl
 
 # --- Offline GRPO Hyperparameters ---
 loss_type: dapo
 advantage_method: quantile_norm
 drop_degenerate_groups: true
 use_chunked_grpo_logprobs: true
-kl_beta: 0.0
+kl_beta: 0.04
 initial_min_log_prob: -0.5
 
 # --- LoRA ---
@@ -31,7 +31,7 @@ gradient_accumulation_steps: 32
 gradient_checkpointing: true
 gradient_checkpointing_kwargs:
   use_reentrant: false
-learning_rate: 2.0e-05
+learning_rate: 1.0e-05
 weight_decay: 0.01
 lr_scheduler_type: cosine
 warmup_steps: 0.05
@@ -41,7 +41,7 @@ max_prompt_length: 2048
 max_completion_length: 1024
 
 # --- Output ---
-output_dir: /mnt/hx/checkpoints/grpo-v1-ministral3-3b-decompile
+output_dir: /mnt/hx/checkpoints/grpo-v5-ministral3-3b-decompile
 eval_strategy: "no"
 save_total_limit: 2
 save_only_model: true
