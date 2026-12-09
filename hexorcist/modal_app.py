@@ -147,18 +147,21 @@ def sft(run_name: str = "sft-v2", batch_size: int = 32) -> str:
     return "\n".join(logs)
 
 
-@app.function(image=image, gpu="H100", cpu=8, memory=65536, volumes={"/mnt/hx": volume}, timeout=90 * 60)
-def full_sft(run_name: str = "full-sft-v4", data_file: str = "sft-v4.jsonl", batch_size: int = 32) -> str:
-    """Run Full Fine-Tuning on `/mnt/hx/data/{data_file}`, then evaluate the full checkpoint on dev + sysc-eval."""
+@app.function(image=image, gpu="H100:4", cpu=16, memory=131072, volumes={"/mnt/hx": volume}, timeout=45 * 60)
+def full_sft(run_name: str = "full-sft-v4-4gpu", data_file: str = "sft-v4.jsonl", batch_size: int = 32) -> str:
+    """Run 4x H100 FSDP2 Full Fine-Tuning on `/mnt/hx/data/{data_file}`, then evaluate on dev + sysc-eval."""
     import yaml  # noqa: PLC0415 - only in the image
 
     out = f"/mnt/hx/checkpoints/{run_name}-ministral3-3b-decompile"
     recipe_cfg = yaml.safe_load(Path("/opt/hx/hexorcist/recipes/sft_full.yaml").read_text())
     recipe_cfg["dataset"] = [f"/mnt/hx/data/{data_file}"]
     recipe_cfg["output_dir"] = out
+    # 4 GPUs x batch 4 x grad_accum 1 = effective batch 16 (~64K tokens/step), ~4x faster wall-clock.
+    recipe_cfg["per_device_train_batch_size"] = 4
+    recipe_cfg["gradient_accumulation_steps"] = 1
     rendered = Path(f"/tmp/{run_name}.yaml")  # noqa: S108 - container scratch
     rendered.write_text(yaml.safe_dump(recipe_cfg, sort_keys=False))
-    logs = [_run(["python", "scripts/training/sft.py", str(rendered)], cwd="/workspace")]
+    logs = [_run(["torchrun", "--nproc_per_node=4", "scripts/training/sft.py", str(rendered)], cwd="/workspace")]
     volume.commit()
     ckpts = sorted(
         (p for p in Path(out).glob("checkpoint-*") if p.is_dir() and (p / "config.json").exists()),
@@ -249,7 +252,7 @@ def merge(adapter_dir: str = "/mnt/hx/checkpoints/sft-ministral3-3b-decompile") 
 def grpo(
     k: int = 8,
     batch_size: int = 8,
-    sft_name: str = "full-sft-v4",
+    sft_name: str = "full-sft-v4-4gpu",
     run_name: str = "grpo-v4",
     reward_mode: str = "sharp",
 ) -> str:
@@ -365,7 +368,7 @@ def main(
     elif job == "sft":
         call = sft.spawn(run_name=run_name, batch_size=batch_size)
     elif job == "full-sft":
-        call = full_sft.spawn(run_name=run_name if run_name != "sft-v2" else "full-sft-v4", batch_size=batch_size)
+        call = full_sft.spawn(run_name=run_name if run_name != "sft-v2" else "full-sft-v4-4gpu", batch_size=batch_size)
     elif job == "eval":
         call = eval_adapter.spawn(split=split, batch_size=batch_size)
     elif job == "merge":
