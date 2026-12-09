@@ -29,7 +29,14 @@ app = modal.App("hexorcist")
 image = (
     modal.Image.from_registry(IMAGE)
     .entrypoint([])
-    .env({"PYTHONPATH": "/opt/hx", "HF_HOME": "/mnt/hx/hf", "HF_HUB_DISABLE_TELEMETRY": "1"})
+    .env(
+        {
+            "PYTHONPATH": "/opt/hx",
+            "HF_HOME": "/mnt/hx/hf",
+            "HF_HUB_DISABLE_TELEMETRY": "1",
+            "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
+        }
+    )
     .add_local_dir(ROOT / "hexorcist", "/opt/hx/hexorcist", ignore=[".venv", "**/__pycache__", "tests"])
 )
 volume = modal.Volume.from_name("hexorcist", create_if_missing=True, version=2)
@@ -140,16 +147,18 @@ def sft(run_name: str = "sft-v2", batch_size: int = 32) -> str:
     return "\n".join(logs)
 
 
-@app.function(image=image, gpu="H100", cpu=8, memory=65536, volumes={"/mnt/hx": volume}, timeout=60 * 60)
-def full_sft(run_name: str = "full-sft-v3", batch_size: int = 32) -> str:
-    """Run Full Fine-Tuning on /mnt/hx/data/sft-v3.jsonl, then evaluate the full checkpoint on dev + sysc-eval."""
+@app.function(image=image, gpu="H100", cpu=8, memory=65536, volumes={"/mnt/hx": volume}, timeout=90 * 60)
+def full_sft(run_name: str = "full-sft-v4", data_file: str = "sft-v4.jsonl", batch_size: int = 32) -> str:
+    """Run Full Fine-Tuning on `/mnt/hx/data/{data_file}`, then evaluate the full checkpoint on dev + sysc-eval."""
+    import yaml  # noqa: PLC0415 - only in the image
+
     out = f"/mnt/hx/checkpoints/{run_name}-ministral3-3b-decompile"
-    logs = [
-        _run(
-            ["python", "scripts/training/sft.py", "/opt/hx/hexorcist/recipes/sft_full.yaml", f"--output_dir={out}"],
-            cwd="/workspace",
-        )
-    ]
+    recipe_cfg = yaml.safe_load(Path("/opt/hx/hexorcist/recipes/sft_full.yaml").read_text())
+    recipe_cfg["dataset"] = [f"/mnt/hx/data/{data_file}"]
+    recipe_cfg["output_dir"] = out
+    rendered = Path(f"/tmp/{run_name}.yaml")  # noqa: S108 - container scratch
+    rendered.write_text(yaml.safe_dump(recipe_cfg, sort_keys=False))
+    logs = [_run(["python", "scripts/training/sft.py", str(rendered)], cwd="/workspace")]
     volume.commit()
     ckpts = sorted(
         (p for p in Path(out).glob("checkpoint-*") if p.is_dir() and (p / "config.json").exists()),
@@ -240,35 +249,50 @@ def merge(adapter_dir: str = "/mnt/hx/checkpoints/sft-ministral3-3b-decompile") 
 def grpo(
     k: int = 8,
     batch_size: int = 8,
-    sft_name: str = "sft-v2",
-    run_name: str = "grpo-v2",
+    sft_name: str = "full-sft-v4",
+    run_name: str = "grpo-v4",
     reward_mode: str = "sharp",
 ) -> str:
-    """Merge SFT checkpoint, sample k completions on rl-train.jsonl, run Offline GRPO, and eval on dev + sysc."""
+    """Sample k completions from a Full-FT or merged LoRA SFT checkpoint, run Offline GRPO, and eval on dev + sysc."""
+    import yaml  # noqa: PLC0415 - only in the image
+
     from hexorcist.eval import _resolve_adapter_dir  # noqa: PLC0415
 
     sft_dir = f"/mnt/hx/checkpoints/{sft_name}-ministral3-3b-decompile"
-    merged = f"{sft_dir}-merged"
+    full_ckpts = sorted(
+        (
+            p
+            for p in Path(sft_dir).glob("checkpoint-*")
+            if p.is_dir() and (p / "config.json").exists() and not (p / "adapter_config.json").exists()
+        ),
+        key=lambda p: int(p.name.split("-")[-1]) if p.name.split("-")[-1].isdigit() else -1,
+    )
+    logs: list[str] = []
+    if full_ckpts:
+        merged = str(full_ckpts[-1])
+    elif Path(sft_dir, "config.json").exists() and not Path(sft_dir, "adapter_config.json").exists():
+        merged = sft_dir
+    else:
+        merged = f"{sft_dir}-merged"
+        if not Path(merged, "config.json").exists():
+            logs.append(
+                _run(
+                    [
+                        "python",
+                        "scripts/after_training/merge_peft_adapters.py",
+                        "--adapter_dir",
+                        _resolve_adapter_dir(sft_dir),
+                        "--output_dir",
+                        merged,
+                        "--base_revision",
+                        REVISION,
+                    ],
+                    cwd="/workspace",
+                )
+            )
+            volume.commit()
     grpo_data = f"/mnt/hx/data/{run_name}.jsonl"
     grpo_out = f"/mnt/hx/checkpoints/{run_name}-ministral3-3b-decompile"
-    logs: list[str] = []
-    if not Path(merged, "config.json").exists():
-        logs.append(
-            _run(
-                [
-                    "python",
-                    "scripts/after_training/merge_peft_adapters.py",
-                    "--adapter_dir",
-                    _resolve_adapter_dir(sft_dir),
-                    "--output_dir",
-                    merged,
-                    "--base_revision",
-                    REVISION,
-                ],
-                cwd="/workspace",
-            )
-        )
-        volume.commit()
     logs.append(
         _run(
             [
@@ -291,8 +315,6 @@ def grpo(
         )
     )
     volume.commit()
-    import yaml  # noqa: PLC0415 - only in the image
-
     recipe_cfg = yaml.safe_load(Path("/opt/hx/hexorcist/recipes/offline_grpo.yaml").read_text())
     recipe_cfg["model_name_or_path"] = merged
     recipe_cfg["dataset"] = [grpo_data]
@@ -343,7 +365,7 @@ def main(
     elif job == "sft":
         call = sft.spawn(run_name=run_name, batch_size=batch_size)
     elif job == "full-sft":
-        call = full_sft.spawn(run_name=run_name if run_name != "sft-v2" else "full-sft-v3", batch_size=batch_size)
+        call = full_sft.spawn(run_name=run_name if run_name != "sft-v2" else "full-sft-v4", batch_size=batch_size)
     elif job == "eval":
         call = eval_adapter.spawn(split=split, batch_size=batch_size)
     elif job == "merge":

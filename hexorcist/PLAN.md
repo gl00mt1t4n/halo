@@ -77,9 +77,9 @@ Use single-shot decompile test pass rate as the headline score. Keep invalid, em
 ## PR5b Production C & Systems-C Expansion + SFT/GRPO v2
 
 - [x] Built `hexorcist/systems_c.py` (8 train families + 5 strictly disjoint held-out showcase families: CRC32, RC4, Stack VM, IEEE-754 union, IPv4/CIDR; 0 rejected, 0 leaks) and `hexorcist/dataset_v2.py`.
-- [x] Assembled `data/hexorcist/v2/sft-v2.jsonl` (**6,348 clean, assembly-decontaminated rows**): 4,000 real-world production C functions from `LLM4Binary/decompile-bench` (CC0-1.0: `unqlite`, `curl`, `nng`, `mbed-crypto`, `capstone`, `libarchive`, `libxml2`, `aom`), 1,922 MBPP, 254 Systems-C/Crackme, and 172 verified GRPO v1 passes (~13.3 min / ~$0.88 est. on H100).
-- [ ] Run **SFT v2** on Modal (`--job sft`), evaluate on `dev.jsonl` (676) + `sysc-eval.jsonl` (60 unseen Systems-C/Crackme tasks).
-- [ ] Run **GRPO v2** on top of merged SFT v2 with sharper pass-vs-fail reward (`1.0` pass, `0.05` compile-only, `0.0` broken) on `rl-train.jsonl` + `sysc-train.jsonl`.
+- [x] Assembled `data/hexorcist/v2/sft-v2.jsonl` (6,348 rows, LoRA SFT v2: 25.59%, `O0` 34.9%, crashes cut 78→44) and `data/hexorcist/v3/sft-v3.jsonl` (**11,791 100% `gcc -S`-matched rows** from `jordiae/exebench` + MBPP + Systems-C + GRPO passes).
+- [x] **Full-FT SFT v3** (`checkpoint-224`, all 3B text weights unlocked): **229 / 676 (33.88%, +26.04 pp, 4.32× base)** — `O0` 39.6%, `O1` 32.5% (5.5×), `O2` 32.5% (5.5×), `O3` 30.8% (4.7×); **HumanEval 83/312 (26.6%, 5.9×)**, **MBPP 146/364 (40.1%)**; 191 wins vs 15 losses vs Base.
+- [ ] Scale ExeBench 3× to **10,000 compiled functions (~28,000 `gcc -S` rows)** → **Full-FT SFT v4** → **OOM-proof sharp-reward Offline GRPO v4** on top of Full-FT v4.
 - [ ] Optional literature levers (credit in `builds_on`): AutoDecompiler-style 1-turn compiler-feedback repair (`--retries 1` reported alongside single-shot `pass@1`) and CoDe-R-style 3-line ABI scratchpad.
 
 ## PR6 Freeze and replay the release eval
