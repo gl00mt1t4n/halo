@@ -469,8 +469,8 @@ def _call_openrouter(
     cpu=4,
     memory=32768,
     volumes={"/mnt/hx": volume},
-    scaledown_window=300,
-    max_containers=2,
+    scaledown_window=120,
+    max_containers=1,
 )
 class DecompilerEngine:
     """Holds Base Ministral-3-3B and Hexorcist-3B in BF16 for sub-second side-by-side inference."""
@@ -573,23 +573,23 @@ def api() -> Any:  # noqa: ANN401, C901, PLR0915 - FastAPI ASGI factory with rou
     )
 
     class CompileRequest(BaseModel):
-        c_code: str = Field(description="C function defining func0")
+        c_code: str = Field(max_length=8000, description="C function defining func0")
         opt: Literal["O0", "O1", "O2", "O3"] = "O2"
 
     class ChatMessage(BaseModel):
         role: Literal["user", "assistant"]
-        content: str
+        content: str = Field(min_length=1, max_length=2000)
 
     class ChatRequest(BaseModel):
-        messages: list[ChatMessage] = Field(min_length=1)
-        context_asm: str = Field(default="")
+        messages: list[ChatMessage] = Field(min_length=1, max_length=12)
+        context_asm: str = Field(default="", max_length=16000)
         model: Literal["both", "ministral", "base", "hexorcist", "gpt-oss", "qwen"] = "both"
 
     class DecompileRequest(BaseModel):
-        preset_id: str | None = Field(default=None, description="ID from GET /presets")
-        c_code: str | None = Field(default=None, description="Custom C function defining func0")
-        tests: str | None = Field(default=None, description="Optional main() with assert(...) checks")
-        asm: str | None = Field(default=None, description="Optional raw x86-64 assembly")
+        preset_id: str | None = Field(default=None, max_length=128, description="ID from GET /presets")
+        c_code: str | None = Field(default=None, max_length=8000, description="Custom C function defining func0")
+        tests: str | None = Field(default=None, max_length=8000, description="Optional main() with assert(...) checks")
+        asm: str | None = Field(default=None, max_length=16000, description="Optional raw x86-64 assembly")
         opt: Literal["O0", "O1", "O2", "O3"] = "O2"
         left_model: Literal["ministral", "gpt-oss", "qwen"] = "ministral"
 
