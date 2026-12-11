@@ -10,9 +10,12 @@ Architecture:
 """
 
 import json
+import os
 import re
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -24,6 +27,12 @@ IMAGE = "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
 BASE_MODEL = "mistralai/Ministral-3-3B-Instruct-2512-BF16"
 BASE_REVISION = "ef287ce8b4b5f858eaf679e9d6402265beb8624f"
 HEXORCIST_DIR = "/mnt/hx/checkpoints/full-sft-v5-abi-ministral3-3b-decompile"
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+OPENROUTER_MODELS: dict[str, str] = {
+    "gpt-oss": "openai/gpt-oss-20b",
+    "qwen": "qwen/qwen3-coder-30b-a3b-instruct",
+}
+CHAT_SYSTEM_BASE = "You are an x86-64 reverse-engineering and C systems assistant. Be concise, direct, and technical."
 ROOT = Path(__file__).resolve().parent.parent
 
 app = modal.App("hexorcist-demo")
@@ -388,6 +397,72 @@ def _grade_candidate(  # noqa: PLR0913 - grading inputs
     }
 
 
+def _build_chat_messages(messages: list[dict[str, str]], context_asm: str = "") -> list[dict[str, str]]:
+    sys_prompt = CHAT_SYSTEM_BASE
+    if context_asm.strip():
+        sys_prompt += f"\n\nCurrent compiled x86-64 assembly for func0:\n```asm\n{context_asm.strip()[:4000]}\n```"
+    return [{"role": "system", "content": sys_prompt}, *messages[-8:]]
+
+
+def _build_decompile_messages(asm_text: str, opt: str) -> list[dict[str, str]]:
+    opt_val = cast("tasks.Opt", opt if opt in ("O0", "O1", "O2", "O3") else "O2")
+    task = tasks.Task(id="demo/live", kind="decompile", split="dev", opt=opt_val, asm=asm_text, failure=None)
+    return [
+        {"role": "system", "content": tasks.SYSTEM_PROMPT},
+        {"role": "user", "content": tasks.prompt(task)},
+    ]
+
+
+def _call_openrouter(
+    model_id: str,
+    messages: list[dict[str, str]],
+    *,
+    max_tokens: int = 1024,
+) -> dict[str, Any]:
+    """Call OpenRouter Chat Completions API for live comparison baselines."""
+    api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    if not api_key:
+        msg = "OPENROUTER_API_KEY is not configured on the demo backend."
+        raise RuntimeError(msg)
+    payload = json.dumps(
+        {
+            "model": model_id,
+            "messages": messages,
+            "temperature": 0.0,
+            "max_tokens": max_tokens,
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        OPENROUTER_URL,
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://hexorcist.lovable.app",
+            "X-Title": "Hexorcist-3B Arena",
+        },
+        method="POST",
+    )
+    t0 = time.perf_counter()
+    try:
+        with urllib.request.urlopen(req, timeout=45) as resp:  # noqa: S310 - pinned HTTPS OpenRouter endpoint
+            body: dict[str, Any] = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:300]
+        msg = f"OpenRouter HTTP {exc.code}: {detail}"
+        raise RuntimeError(msg) from exc
+    elapsed_ms = round((time.perf_counter() - t0) * 1000)
+    choices = body.get("choices") or []
+    message = choices[0].get("message", {}) if choices else {}
+    raw = str(message.get("content") or "").strip()
+    usage = body.get("usage") or {}
+    return {
+        "raw": raw,
+        "tokens": int(usage.get("completion_tokens") or 0),
+        "latency_ms": elapsed_ms,
+    }
+
+
 @app.cls(
     image=gpu_image,
     gpu="H100",
@@ -440,34 +515,49 @@ class DecompilerEngine:
 
     @modal.method()
     def decompile_pair(self, asm_text: str, opt: str) -> dict[str, Any]:
-        opt_val = cast("tasks.Opt", opt if opt in ("O0", "O1", "O2", "O3") else "O2")
-        task = tasks.Task(id="demo/live", kind="decompile", split="dev", opt=opt_val, asm=asm_text, failure=None)
-        messages = [
-            {"role": "system", "content": tasks.SYSTEM_PROMPT},
-            {"role": "user", "content": tasks.prompt(task)},
-        ]
+        messages = _build_decompile_messages(asm_text, opt)
         return {
             "base": self._generate_messages(self.base_model, self.base_tok, messages),
             "hexorcist": self._generate_messages(self.hx_model, self.hx_tok, messages),
         }
 
     @modal.method()
+    def decompile_one(self, which: Literal["base", "hexorcist"], asm_text: str, opt: str) -> dict[str, Any]:
+        messages = _build_decompile_messages(asm_text, opt)
+        if which == "base":
+            return self._generate_messages(self.base_model, self.base_tok, messages)
+        return self._generate_messages(self.hx_model, self.hx_tok, messages)
+
+    @modal.method()
     def chat_pair(self, messages: list[dict[str, str]], context_asm: str = "") -> dict[str, Any]:
-        sys_prompt = (
-            "You are an x86-64 reverse-engineering and C systems assistant. Be concise, direct, and technical."
-        )
-        if context_asm.strip():
-            sys_prompt += f"\n\nCurrent compiled x86-64 assembly for func0:\n```asm\n{context_asm.strip()[:4000]}\n```"
-        full = [{"role": "system", "content": sys_prompt}, *messages[-8:]]
+        full = _build_chat_messages(messages, context_asm)
         return {
             "base": self._generate_messages(self.base_model, self.base_tok, full, max_new_tokens=512),
             "hexorcist": self._generate_messages(self.hx_model, self.hx_tok, full, max_new_tokens=512),
         }
 
+    @modal.method()
+    def chat_one(
+        self,
+        which: Literal["base", "hexorcist"],
+        messages: list[dict[str, str]],
+        context_asm: str = "",
+    ) -> dict[str, Any]:
+        full = _build_chat_messages(messages, context_asm)
+        if which == "base":
+            return self._generate_messages(self.base_model, self.base_tok, full, max_new_tokens=512)
+        return self._generate_messages(self.hx_model, self.hx_tok, full, max_new_tokens=512)
 
-@app.function(image=web_image, cpu=2, memory=2048, scaledown_window=300)
+
+@app.function(
+    image=web_image,
+    cpu=2,
+    memory=2048,
+    scaledown_window=300,
+    secrets=[modal.Secret.from_name("openrouter-secret")],
+)
 @modal.asgi_app()
-def api() -> Any:  # noqa: ANN401, C901 - FastAPI ASGI factory with route handlers
+def api() -> Any:  # noqa: ANN401, C901, PLR0915 - FastAPI ASGI factory with route handlers
     """FastAPI app with CORS for Lovable frontend."""
     from fastapi import FastAPI, HTTPException  # noqa: PLC0415
     from fastapi.middleware.cors import CORSMiddleware  # noqa: PLC0415
@@ -493,6 +583,7 @@ def api() -> Any:  # noqa: ANN401, C901 - FastAPI ASGI factory with route handle
     class ChatRequest(BaseModel):
         messages: list[ChatMessage] = Field(min_length=1)
         context_asm: str = Field(default="")
+        model: Literal["both", "ministral", "base", "hexorcist", "gpt-oss", "qwen"] = "both"
 
     class DecompileRequest(BaseModel):
         preset_id: str | None = Field(default=None, description="ID from GET /presets")
@@ -500,6 +591,7 @@ def api() -> Any:  # noqa: ANN401, C901 - FastAPI ASGI factory with route handle
         tests: str | None = Field(default=None, description="Optional main() with assert(...) checks")
         asm: str | None = Field(default=None, description="Optional raw x86-64 assembly")
         opt: Literal["O0", "O1", "O2", "O3"] = "O2"
+        left_model: Literal["ministral", "gpt-oss", "qwen"] = "ministral"
 
     @web.get("/health")
     def health() -> dict[str, Any]:
@@ -509,6 +601,7 @@ def api() -> Any:  # noqa: ANN401, C901 - FastAPI ASGI factory with route handle
             "hexorcist_checkpoint": "full-sft-v5-abi/checkpoint-424",
             "toolchain": toolchain.identity(),
             "presets": len(ALL_PRESETS),
+            "models": ["ministral", *OPENROUTER_MODELS.keys(), "hexorcist"],
         }
 
     @web.get("/presets")
@@ -525,6 +618,25 @@ def api() -> Any:  # noqa: ANN401, C901 - FastAPI ASGI factory with route handle
     @web.post("/chat")
     def chat(req: ChatRequest) -> dict[str, Any]:
         msgs = [{"role": m.role, "content": m.content} for m in req.messages]
+        if req.model in OPENROUTER_MODELS:
+            try:
+                out = _call_openrouter(
+                    OPENROUTER_MODELS[req.model],
+                    _build_chat_messages(msgs, req.context_asm),
+                    max_tokens=512,
+                )
+            except RuntimeError as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+            reply_obj = {"reply": out["raw"], "latency_ms": out["latency_ms"]}
+            return {"model": req.model, **reply_obj, "base": reply_obj}
+        if req.model in ("ministral", "base"):
+            out = DecompilerEngine().chat_one.remote("base", msgs, req.context_asm)
+            reply_obj = {"reply": out["raw"], "latency_ms": out["latency_ms"]}
+            return {"model": "ministral", **reply_obj, "base": reply_obj}
+        if req.model == "hexorcist":
+            out = DecompilerEngine().chat_one.remote("hexorcist", msgs, req.context_asm)
+            reply_obj = {"reply": out["raw"], "latency_ms": out["latency_ms"]}
+            return {"model": "hexorcist", **reply_obj, "hexorcist": reply_obj}
         pair = DecompilerEngine().chat_pair.remote(msgs, req.context_asm)
         return {
             "base": {"reply": pair["base"]["raw"], "latency_ms": pair["base"]["latency_ms"]},
@@ -559,7 +671,20 @@ def api() -> Any:  # noqa: ANN401, C901 - FastAPI ASGI factory with route handle
             raise HTTPException(status_code=400, detail="Provide preset_id, c_code, or asm")
 
         t0 = time.perf_counter()
-        pair = DecompilerEngine().decompile_pair.remote(asm_text, opt)
+        if req.left_model in OPENROUTER_MODELS:
+            hx_future = DecompilerEngine().decompile_one.spawn("hexorcist", asm_text, opt)
+            try:
+                left_out = _call_openrouter(
+                    OPENROUTER_MODELS[req.left_model],
+                    _build_decompile_messages(asm_text, opt),
+                    max_tokens=1024,
+                )
+            except RuntimeError as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+            hx_out = hx_future.get()
+            pair = {"base": left_out, "hexorcist": hx_out}
+        else:
+            pair = DecompilerEngine().decompile_pair.remote(asm_text, opt)
         total_ms = round((time.perf_counter() - t0) * 1000)
 
         base_grade = _grade_candidate(
@@ -584,6 +709,7 @@ def api() -> Any:  # noqa: ANN401, C901 - FastAPI ASGI factory with route handle
             "opt": opt,
             "asm": asm_text,
             "total_ms": total_ms,
+            "left_model": req.left_model,
             "base": {**pair["base"], **base_grade},
             "hexorcist": {**pair["hexorcist"], **hx_grade},
         }
