@@ -338,8 +338,22 @@ def diff_runs(base_rows: list[EvalRow], cand_rows: list[EvalRow]) -> EvalDiff:
     }
 
 
+def _resolve_data_path(raw: str) -> Path:
+    """Accept a local path or `hf://<dataset_repo>/<file_in_repo>` for keyless clean-image reruns."""
+    if raw.startswith("hf://"):
+        parts = raw.removeprefix("hf://").split("/", 2)
+        if len(parts) != 3 or not all(parts):  # noqa: PLR2004 - owner/repo/path
+            raise ValueError(f"expected hf://<owner>/<repo>/<path>, got {raw!r}")
+        from huggingface_hub import hf_hub_download  # noqa: PLC0415
+
+        owner, repo, filename = parts
+        return Path(hf_hub_download(repo_id=f"{owner}/{repo}", filename=filename, repo_type="dataset"))
+    return Path(raw)
+
+
 def run(args: argparse.Namespace) -> dict[str, Any]:
-    records = decompile_records(read_jsonl(args.data), args.limit)
+    data_path = _resolve_data_path(str(args.data))
+    records = decompile_records(read_jsonl(data_path), args.limit)
     prompts = [prompt(r.task) for r in records]
     rows_by_idx: dict[int, EvalRow] = {}
     cfg = GenConfig(
@@ -390,7 +404,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", required=True, help="Hub id or local path of the model or checkpoint")
     parser.add_argument("--revision", help="Optional Hub revision SHA")
     parser.add_argument("--adapter", help="Optional PEFT LoRA adapter path to evaluate without merging")
-    parser.add_argument("--data", type=Path, required=True, help="a dev or release JSONL; patch records are skipped")
+    parser.add_argument(
+        "--data",
+        type=str,
+        required=True,
+        help="local JSONL path or hf://<owner>/<repo>/<file>; patch records are skipped",
+    )
     parser.add_argument("--out", type=Path, required=True, help="directory for results.jsonl and summary.json")
     parser.add_argument("--limit", type=int, help="first N decompile records, by id")
     parser.add_argument("--seed", type=int, default=0)
