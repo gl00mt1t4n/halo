@@ -125,7 +125,7 @@ finetune:
   generated_with: []    # models that generated the data, each as "<service>: <model>"
   eval_command: "python -m hexorcist.eval --model gl00mt1t4n/hexorcist-3b --data hf://gl00mt1t4n/hexorcist-data/eval/release.jsonl --out /tmp/hx-release --best-of 1 --batch-size 32 --seed 0"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
   eval_data: "gl00mt1t4n/hexorcist-data"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
-  post: "https://x.com/gl00mt1t4n/status/2131253612294615129"              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
+  post: "https://x.com/gl00mt1t4n/status/2131259906585919862"              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
 # ------------------------------------------------------------------------------------------------------------
